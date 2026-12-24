@@ -1,0 +1,199 @@
+import { DocKind, RecentFile } from "../types/document";
+
+export function isTauriEnv(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function getExtension(filename: string): string {
+  const idx = filename.lastIndexOf(".");
+  return idx >= 0 ? filename.slice(idx + 1).toLowerCase() : "";
+}
+
+export function getFileNameFromPath(filePath: string): string {
+  const parts = filePath.split(/[/\\]/);
+  return parts[parts.length - 1] || filePath;
+}
+
+export function detectDocKind(filename: string): DocKind | null {
+  const ext = getExtension(filename);
+  if (ext === "pdf") return "pdf";
+  if (["png", "jpg", "jpeg", "webp", "bmp", "gif"].includes(ext)) return "image";
+  if (ext === "docx") return "docx";
+  if (["xlsx", "xls", "csv"].includes(ext)) return "xlsx";
+  return null;
+}
+
+export async function readFileBytes(filePath: string): Promise<Uint8Array> {
+  if (!isTauriEnv()) {
+    throw new Error("Native file reading requires the desktop app.");
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  const buffer = await invoke<ArrayBuffer>("read_file_bytes", { path: filePath });
+  return new Uint8Array(buffer);
+}
+
+export async function writeFileBytes(filePath: string, data: Uint8Array): Promise<void> {
+  if (!isTauriEnv()) {
+    // Fallback download in browser mode
+    const blob = new Blob([data as unknown as BlobPart]);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = getFileNameFromPath(filePath);
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+    return;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("write_file_bytes", data, {
+    headers: {
+      "x-file-path": encodeURIComponent(filePath),
+    },
+  });
+}
+
+export interface PickedFile {
+  path: string | null;
+  name: string;
+  bytes: Uint8Array;
+}
+
+export async function pickOpenFiles(
+  multiple = true,
+  filterOnly?: "pdf" | "image" | "all"
+): Promise<PickedFile[]> {
+  const filters =
+    filterOnly === "pdf"
+      ? [{ name: "PDF Documents", extensions: ["pdf"] }]
+      : filterOnly === "image"
+      ? [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] }]
+      : [
+          {
+            name: "All Supported Documents",
+            extensions: ["pdf", "docx", "xlsx", "xls", "csv", "png", "jpg", "jpeg", "webp", "bmp", "gif"],
+          },
+          { name: "PDF Documents", extensions: ["pdf"] },
+          { name: "Word Documents", extensions: ["docx"] },
+          { name: "Excel & CSV", extensions: ["xlsx", "xls", "csv"] },
+          { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] },
+        ];
+
+  if (isTauriEnv()) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      multiple,
+      filters,
+    });
+    if (!selected) return [];
+    const paths = Array.isArray(selected) ? selected : [selected];
+    const results: PickedFile[] = [];
+    for (const p of paths) {
+      const bytes = await readFileBytes(p);
+      results.push({ path: p, name: getFileNameFromPath(p), bytes });
+    }
+    return results;
+  }
+
+  // Browser dev fallback
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = multiple;
+    input.accept = filters
+      .flatMap((f) => f.extensions.map((e) => `.${e}`))
+      .join(",");
+    input.onchange = async () => {
+      const files = Array.from(input.files || []);
+      const results: PickedFile[] = [];
+      for (const f of files) {
+        const buf = await f.arrayBuffer();
+        results.push({ path: null, name: f.name, bytes: new Uint8Array(buf) });
+      }
+      resolve(results);
+    };
+    input.click();
+  });
+}
+
+export async function pickSaveFile(
+  defaultName: string,
+  extensions: string[],
+  filterLabel: string
+): Promise<string | null> {
+  if (isTauriEnv()) {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const result = await save({
+      defaultPath: defaultName,
+      filters: [{ name: filterLabel, extensions }],
+    });
+    return result || null;
+  }
+  return defaultName;
+}
+
+export async function getStartupFiles(): Promise<string[]> {
+  if (!isTauriEnv()) return [];
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string[]>("get_startup_files");
+  } catch {
+    return [];
+  }
+}
+
+export async function subscribeFileDrop(
+  onDrop: (paths: string[]) => void,
+  onDragHover?: (hovering: boolean) => void
+): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  try {
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    const unlisten = await getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type === "enter" || event.payload.type === "over") {
+        onDragHover?.(true);
+      } else if (event.payload.type === "leave") {
+        onDragHover?.(false);
+      } else if (event.payload.type === "drop") {
+        onDragHover?.(false);
+        if (event.payload.paths.length > 0) {
+          onDrop(event.payload.paths);
+        }
+      }
+    });
+    return unlisten;
+  } catch {
+    return () => {};
+  }
+}
+
+const RECENT_KEY = "snappypdf_recent_files_v1";
+
+export function loadRecentFiles(): RecentFile[] {
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordRecentFile(path: string, name: string, kind: DocKind): RecentFile[] {
+  const existing = loadRecentFiles().filter((r) => r.path !== path);
+  const next: RecentFile[] = [{ path, name, kind, openedAt: Date.now() }, ...existing].slice(0, 12);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  } catch {
+    // ignore quota errors
+  }
+  return next;
+}
+
+export function clearRecentFiles(): void {
+  try {
+    localStorage.removeItem(RECENT_KEY);
+  } catch {
+    // ignore
+  }
+}

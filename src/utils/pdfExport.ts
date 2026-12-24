@@ -1,0 +1,596 @@
+import {
+  PDFDocument,
+  StandardFonts,
+  rgb,
+  degrees,
+  LineCapStyle,
+  PDFFont,
+  PDFPage,
+} from "pdf-lib";
+import { Annotation, FontFamily, PageSpec, SheetData } from "../types/document";
+
+function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const clean = hex.replace("#", "").trim();
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16) / 255;
+    const g = parseInt(clean[1] + clean[1], 16) / 255;
+    const b = parseInt(clean[2] + clean[2], 16) / 255;
+    return { r, g, b };
+  }
+  if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16) / 255;
+    const g = parseInt(clean.slice(2, 4), 16) / 255;
+    const b = parseInt(clean.slice(4, 6), 16) / 255;
+    return { r, g, b };
+  }
+  return { r: 0, g: 0, b: 0 };
+}
+
+function pdfColor(hex: string) {
+  const { r, g, b } = hexToRgb(hex);
+  return rgb(r, g, b);
+}
+
+function sanitizeWinAnsi(text: string): string {
+  // Standard PDF Type1 fonts support WinAnsi (Latin-1 + common punctuation).
+  // Replace unsupported glyphs cleanly so pdf-lib never crashes on save.
+  return text
+    .replace(/\u2018|\u2019/g, "'")
+    .replace(/\u201C|\u201D/g, '"')
+    .replace(/\u2013|\u2014/g, "-")
+    .replace(/\u2022/g, "*")
+    .replace(/\u2026/g, "...")
+    .replace(/\t/g, "    ")
+    .replace(/[^\x0A\x0D\x20-\x7E\xA0-\xFF]/g, "?");
+}
+
+function dataUrlToBytes(dataUrl: string): { bytes: Uint8Array; isPng: boolean } {
+  const isPng = dataUrl.startsWith("data:image/png");
+  const base64 = dataUrl.split(",")[1] || "";
+  const bin = atob(base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return { bytes, isPng };
+}
+
+async function getEmbeddedFont(
+  pdfDoc: PDFDocument,
+  cache: Map<string, PDFFont>,
+  family: FontFamily,
+  bold: boolean,
+  italic: boolean
+): Promise<PDFFont> {
+  const key = `${family}-${bold ? "B" : ""}${italic ? "I" : ""}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
+
+  let std = StandardFonts.Helvetica;
+  if (family === "Helvetica") {
+    if (bold && italic) std = StandardFonts.HelveticaBoldOblique;
+    else if (bold) std = StandardFonts.HelveticaBold;
+    else if (italic) std = StandardFonts.HelveticaOblique;
+    else std = StandardFonts.Helvetica;
+  } else if (family === "Times") {
+    if (bold && italic) std = StandardFonts.TimesRomanBoldItalic;
+    else if (bold) std = StandardFonts.TimesRomanBold;
+    else if (italic) std = StandardFonts.TimesRomanItalic;
+    else std = StandardFonts.TimesRoman;
+  } else if (family === "Courier") {
+    if (bold && italic) std = StandardFonts.CourierBoldOblique;
+    else if (bold) std = StandardFonts.CourierBold;
+    else if (italic) std = StandardFonts.CourierOblique;
+    else std = StandardFonts.Courier;
+  }
+
+  const font = await pdfDoc.embedFont(std);
+  cache.set(key, font);
+  return font;
+}
+
+function wrapTextLines(
+  text: string,
+  font: PDFFont,
+  fontSize: number,
+  maxWidth: number
+): string[] {
+  const safe = sanitizeWinAnsi(text);
+  const paragraphs = safe.split(/\r?\n/);
+  const lines: string[] = [];
+
+  for (const para of paragraphs) {
+    if (!para) {
+      lines.push("");
+      continue;
+    }
+    const words = para.split(" ");
+    let current = "";
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (maxWidth > 10 && font.widthOfTextAtSize(candidate, fontSize) > maxWidth && current) {
+        lines.push(current);
+        current = word;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) lines.push(current);
+  }
+  return lines;
+}
+
+async function drawAnnotationsOnPage(
+  pdfDoc: PDFDocument,
+  page: PDFPage,
+  annotations: Annotation[],
+  fontCache: Map<string, PDFFont>
+) {
+  const { width, height } = page.getSize();
+
+  for (const ann of annotations) {
+    if (ann.kind === "pen" || ann.kind === "highlighter") {
+      if (ann.points.length < 2) continue;
+      const color = pdfColor(ann.color);
+      const opacity = ann.kind === "highlighter" ? Math.min(ann.opacity, 0.35) : ann.opacity;
+      const thickness = Math.max(1, ann.strokeWidth);
+
+      for (let i = 1; i < ann.points.length; i++) {
+        const p0 = ann.points[i - 1];
+        const p1 = ann.points[i];
+        page.drawLine({
+          start: { x: p0.x * width, y: (1 - p0.y) * height },
+          end: { x: p1.x * width, y: (1 - p1.y) * height },
+          thickness,
+          color,
+          opacity,
+          lineCap: LineCapStyle.Round,
+        });
+      }
+    } else if (ann.kind === "whiteout" || ann.kind === "redact") {
+      const x = Math.min(ann.x, ann.x + ann.width) * width;
+      const w = Math.abs(ann.width) * width;
+      const yTop = Math.min(ann.y, ann.y + ann.height) * height;
+      const h = Math.abs(ann.height) * height;
+      page.drawRectangle({
+        x,
+        y: height - yTop - h,
+        width: w,
+        height: h,
+        color: ann.kind === "whiteout" ? rgb(1, 1, 1) : rgb(0, 0, 0),
+        opacity: 1,
+      });
+    } else if (ann.kind === "rect") {
+      const x = Math.min(ann.x, ann.x + ann.width) * width;
+      const w = Math.abs(ann.width) * width;
+      const yTop = Math.min(ann.y, ann.y + ann.height) * height;
+      const h = Math.abs(ann.height) * height;
+      page.drawRectangle({
+        x,
+        y: height - yTop - h,
+        width: w,
+        height: h,
+        borderColor: pdfColor(ann.color),
+        borderWidth: ann.strokeWidth,
+        borderOpacity: ann.opacity,
+        color: ann.fillColor !== "transparent" ? pdfColor(ann.fillColor) : undefined,
+        opacity: ann.fillColor !== "transparent" ? ann.opacity * 0.35 : undefined,
+      });
+    } else if (ann.kind === "ellipse") {
+      const x = Math.min(ann.x, ann.x + ann.width) * width;
+      const w = Math.abs(ann.width) * width;
+      const yTop = Math.min(ann.y, ann.y + ann.height) * height;
+      const h = Math.abs(ann.height) * height;
+      page.drawEllipse({
+        x: x + w / 2,
+        y: height - yTop - h / 2,
+        xScale: w / 2,
+        yScale: h / 2,
+        borderColor: pdfColor(ann.color),
+        borderWidth: ann.strokeWidth,
+        borderOpacity: ann.opacity,
+        color: ann.fillColor !== "transparent" ? pdfColor(ann.fillColor) : undefined,
+        opacity: ann.fillColor !== "transparent" ? ann.opacity * 0.35 : undefined,
+      });
+    } else if (ann.kind === "line" || ann.kind === "arrow") {
+      const sx = ann.x * width;
+      const sy = (1 - ann.y) * height;
+      const ex = (ann.x + ann.width) * width;
+      const ey = (1 - (ann.y + ann.height)) * height;
+      const color = pdfColor(ann.color);
+      page.drawLine({
+        start: { x: sx, y: sy },
+        end: { x: ex, y: ey },
+        thickness: ann.strokeWidth,
+        color,
+        opacity: ann.opacity,
+        lineCap: LineCapStyle.Round,
+      });
+      if (ann.kind === "arrow") {
+        const angle = Math.atan2(ey - sy, ex - sx);
+        const headLen = Math.max(10, ann.strokeWidth * 4);
+        const a1 = angle + Math.PI * 0.82;
+        const a2 = angle - Math.PI * 0.82;
+        page.drawLine({
+          start: { x: ex, y: ey },
+          end: { x: ex + Math.cos(a1) * headLen, y: ey + Math.sin(a1) * headLen },
+          thickness: ann.strokeWidth,
+          color,
+          opacity: ann.opacity,
+          lineCap: LineCapStyle.Round,
+        });
+        page.drawLine({
+          start: { x: ex, y: ey },
+          end: { x: ex + Math.cos(a2) * headLen, y: ey + Math.sin(a2) * headLen },
+          thickness: ann.strokeWidth,
+          color,
+          opacity: ann.opacity,
+          lineCap: LineCapStyle.Round,
+        });
+      }
+    } else if (ann.kind === "text") {
+      const font = await getEmbeddedFont(pdfDoc, fontCache, ann.fontFamily, ann.bold, ann.italic);
+      const x = ann.x * width;
+      const yTop = ann.y * height;
+      const boxW = Math.max(40, ann.width * width);
+      const boxH = Math.max(ann.fontSize * 1.4, ann.height * height);
+
+      if (ann.backgroundColor && ann.backgroundColor !== "transparent") {
+        page.drawRectangle({
+          x,
+          y: height - yTop - boxH,
+          width: boxW,
+          height: boxH,
+          color: pdfColor(ann.backgroundColor),
+          opacity: 1,
+        });
+      }
+
+      const lines = wrapTextLines(ann.text, font, ann.fontSize, boxW - 6);
+      const lineHeight = ann.fontSize * 1.25;
+      let cursorY = height - yTop - ann.fontSize * 1.05;
+      for (const line of lines) {
+        if (line) {
+          page.drawText(line, {
+            x: x + 3,
+            y: cursorY,
+            size: ann.fontSize,
+            font,
+            color: pdfColor(ann.color),
+            opacity: ann.opacity,
+          });
+        }
+        cursorY -= lineHeight;
+      }
+    } else if (ann.kind === "signature" || ann.kind === "imageStamp") {
+      try {
+        const { bytes, isPng } = dataUrlToBytes(ann.dataUrl);
+        const embedded = isPng
+          ? await pdfDoc.embedPng(bytes)
+          : await pdfDoc.embedJpg(bytes);
+        const x = ann.x * width;
+        const w = ann.width * width;
+        const h = ann.height * height;
+        const yTop = ann.y * height;
+        page.drawImage(embedded, {
+          x,
+          y: height - yTop - h,
+          width: w,
+          height: h,
+          opacity: ann.opacity,
+        });
+      } catch {
+        // Skip invalid image bytes cleanly
+      }
+    }
+  }
+}
+
+export async function createBlankPdfBytes(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  doc.addPage([612, 792]); // US Letter
+  return await doc.save();
+}
+
+export async function buildEditedPdfBytes(
+  sources: Map<string, Uint8Array>,
+  pageSpecs: PageSpec[],
+  annotations: Annotation[]
+): Promise<Uint8Array> {
+  const outDoc = await PDFDocument.create();
+  const loadedSources = new Map<string, PDFDocument>();
+  const fontCache = new Map<string, PDFFont>();
+
+  for (const [id, bytes] of sources.entries()) {
+    const loaded = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    loadedSources.set(id, loaded);
+  }
+
+  for (const spec of pageSpecs) {
+    let page: PDFPage;
+    if (spec.sourceId === "blank" || spec.sourcePageIndex < 0) {
+      page = outDoc.addPage([spec.width || 612, spec.height || 792]);
+    } else {
+      const srcDoc = loadedSources.get(spec.sourceId);
+      if (!srcDoc) continue;
+      const [copied] = await outDoc.copyPages(srcDoc, [spec.sourcePageIndex]);
+      page = outDoc.addPage(copied);
+    }
+
+    if (spec.rotation % 360 !== 0) {
+      const existingAngle = page.getRotation().angle;
+      page.setRotation(degrees((existingAngle + spec.rotation) % 360));
+    }
+
+    const pageAnns = annotations.filter((a) => a.pageId === spec.id);
+    if (pageAnns.length > 0) {
+      await drawAnnotationsOnPage(outDoc, page, pageAnns, fontCache);
+    }
+  }
+
+  if (outDoc.getPageCount() === 0) {
+    outDoc.addPage([612, 792]);
+  }
+
+  return await outDoc.save();
+}
+
+export async function imageCanvasToPdfBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const dataUrl = canvas.toDataURL("image/png");
+  const { bytes } = dataUrlToBytes(dataUrl);
+  const img = await pdfDoc.embedPng(bytes);
+
+  // Fit inside standard US Letter/A4 orientation cleanly while preserving crisp aspect ratio
+  const isLandscape = img.width > img.height;
+  const pageW = isLandscape ? 792 : 612;
+  const pageH = isLandscape ? 612 : 792;
+  const margin = 24;
+  const scale = Math.min((pageW - margin * 2) / img.width, (pageH - margin * 2) / img.height);
+  const drawW = img.width * scale;
+  const drawH = img.height * scale;
+
+  const page = pdfDoc.addPage([pageW, pageH]);
+  page.drawImage(img, {
+    x: (pageW - drawW) / 2,
+    y: (pageH - drawH) / 2,
+    width: drawW,
+    height: drawH,
+  });
+
+  return await pdfDoc.save();
+}
+
+export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const italic = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
+
+  const pageW = 612;
+  const pageH = 792;
+  const marginX = 54;
+  const marginTop = 58;
+  const marginBottom = 54;
+  const maxW = pageW - marginX * 2;
+
+  let page = pdfDoc.addPage([pageW, pageH]);
+  let y = pageH - marginTop;
+
+  const ensureSpace = (needed: number) => {
+    if (y - needed < marginBottom) {
+      page = pdfDoc.addPage([pageW, pageH]);
+      y = pageH - marginTop;
+    }
+  };
+
+  const container = document.createElement("div");
+  container.innerHTML = html;
+
+  const drawBlock = (
+    text: string,
+    size: number,
+    font: PDFFont,
+    indent = 0,
+    spaceBefore = 0,
+    spaceAfter = 8
+  ) => {
+    const clean = sanitizeWinAnsi(text.trim());
+    if (!clean) {
+      y -= spaceAfter;
+      return;
+    }
+    y -= spaceBefore;
+    const lines = wrapTextLines(clean, font, size, maxW - indent);
+    const lineH = size * 1.38;
+    for (const line of lines) {
+      ensureSpace(lineH);
+      if (line) {
+        page.drawText(line, {
+          x: marginX + indent,
+          y: y - size,
+          size,
+          font,
+          color: rgb(0.11, 0.12, 0.15),
+        });
+      }
+      y -= lineH;
+    }
+    y -= spaceAfter;
+  };
+
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const txt = node.textContent || "";
+      if (txt.trim()) drawBlock(txt, 11, regular);
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === "h1") {
+      drawBlock(el.innerText, 20, bold, 0, 8, 10);
+    } else if (tag === "h2") {
+      drawBlock(el.innerText, 16, bold, 0, 6, 8);
+    } else if (tag === "h3") {
+      drawBlock(el.innerText, 13, bold, 0, 4, 6);
+    } else if (tag === "p" || tag === "div") {
+      if (el.children.length > 0 && Array.from(el.children).some((c) => ["P", "DIV", "H1", "H2", "H3", "UL", "OL", "TABLE"].includes(c.tagName))) {
+        Array.from(el.childNodes).forEach(walk);
+      } else {
+        const isBold = el.querySelector("strong, b") !== null && el.innerText.trim() === (el.querySelector("strong, b") as HTMLElement)?.innerText?.trim();
+        const isItalic = el.querySelector("em, i") !== null && el.innerText.trim() === (el.querySelector("em, i") as HTMLElement)?.innerText?.trim();
+        drawBlock(el.innerText, 11, isBold ? bold : isItalic ? italic : regular, 0, 0, 8);
+      }
+    } else if (tag === "ul" || tag === "ol") {
+      const items = Array.from(el.children).filter((c) => c.tagName.toLowerCase() === "li");
+      items.forEach((li, idx) => {
+        const prefix = tag === "ol" ? `${idx + 1}. ` : "* ";
+        drawBlock(prefix + (li as HTMLElement).innerText, 11, regular, 16, 0, 4);
+      });
+      y -= 4;
+    } else if (tag === "table") {
+      const rows = Array.from(el.querySelectorAll("tr"));
+      for (let r = 0; r < rows.length; r++) {
+        const cells = Array.from(rows[r].querySelectorAll("th, td"));
+        if (cells.length === 0) continue;
+        const colW = maxW / cells.length;
+        const rowH = 22;
+        ensureSpace(rowH + 4);
+        cells.forEach((cell, c) => {
+          const cx = marginX + c * colW;
+          page.drawRectangle({
+            x: cx,
+            y: y - rowH,
+            width: colW,
+            height: rowH,
+            borderColor: rgb(0.78, 0.8, 0.84),
+            borderWidth: 0.6,
+            color: r === 0 ? rgb(0.94, 0.95, 0.97) : undefined,
+          });
+          const val = sanitizeWinAnsi((cell as HTMLElement).innerText.trim());
+          const clipped = val.length > Math.floor(colW / 5.5) ? val.slice(0, Math.max(1, Math.floor(colW / 5.5) - 1)) + ".." : val;
+          page.drawText(clipped, {
+            x: cx + 5,
+            y: y - 14,
+            size: 9.5,
+            font: r === 0 ? bold : regular,
+            color: rgb(0.12, 0.13, 0.16),
+          });
+        });
+        y -= rowH;
+      }
+      y -= 10;
+    } else if (tag === "blockquote") {
+      drawBlock(el.innerText, 11, italic, 20, 4, 8);
+    } else {
+      Array.from(el.childNodes).forEach(walk);
+    }
+  };
+
+  Array.from(container.childNodes).forEach(walk);
+
+  // Subtle footer with page numbers
+  const pages = pdfDoc.getPages();
+  pages.forEach((p, idx) => {
+    const label = sanitizeWinAnsi(`${docTitle}  |  Page ${idx + 1} of ${pages.length}`);
+    p.drawText(label, {
+      x: marginX,
+      y: 26,
+      size: 8.5,
+      font: regular,
+      color: rgb(0.5, 0.52, 0.56),
+    });
+  });
+
+  return await pdfDoc.save();
+}
+
+export async function sheetsToPdfBytes(
+  sheets: SheetData[],
+  docTitle: string,
+  evaluateCell: (sheet: SheetData, r: number, c: number) => string
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const pageW = 792; // Landscape Letter for spreadsheets
+  const pageH = 612;
+  const marginX = 36;
+  const marginTop = 52;
+  const marginBottom = 40;
+  const usableW = pageW - marginX * 2;
+
+  for (const sheet of sheets) {
+    // Trim trailing empty rows/cols so exported PDF stays super crisp
+    let maxRow = 0;
+    let maxCol = 0;
+    sheet.rows.forEach((row, rIdx) => {
+      row.forEach((cell, cIdx) => {
+        if (cell !== undefined && String(cell).trim() !== "") {
+          if (rIdx + 1 > maxRow) maxRow = rIdx + 1;
+          if (cIdx + 1 > maxCol) maxCol = cIdx + 1;
+        }
+      });
+    });
+    maxRow = Math.max(maxRow, 1);
+    maxCol = Math.max(maxCol, 1);
+
+    const visibleCols = Math.min(maxCol, 14);
+    const colW = usableW / visibleCols;
+    const rowH = 20;
+
+    let page = pdfDoc.addPage([pageW, pageH]);
+    let y = pageH - marginTop;
+
+    const drawSheetHeader = () => {
+      page.drawText(sanitizeWinAnsi(`${docTitle} — ${sheet.name}`), {
+        x: marginX,
+        y: pageH - 32,
+        size: 12,
+        font: bold,
+        color: rgb(0.12, 0.14, 0.18),
+      });
+    };
+    drawSheetHeader();
+
+    for (let r = 0; r < maxRow; r++) {
+      if (y - rowH < marginBottom) {
+        page = pdfDoc.addPage([pageW, pageH]);
+        y = pageH - marginTop;
+        drawSheetHeader();
+      }
+      for (let c = 0; c < visibleCols; c++) {
+        const cx = marginX + c * colW;
+        page.drawRectangle({
+          x: cx,
+          y: y - rowH,
+          width: colW,
+          height: rowH,
+          borderColor: rgb(0.82, 0.84, 0.88),
+          borderWidth: 0.5,
+          color: r === 0 ? rgb(0.93, 0.94, 0.97) : r % 2 === 1 ? rgb(1, 1, 1) : rgb(0.985, 0.988, 0.992),
+        });
+        const display = sanitizeWinAnsi(evaluateCell(sheet, r, c));
+        const maxChars = Math.max(3, Math.floor((colW - 8) / 5.2));
+        const clipped = display.length > maxChars ? display.slice(0, maxChars - 1) + "…" : display;
+        page.drawText(sanitizeWinAnsi(clipped), {
+          x: cx + 4,
+          y: y - 13.5,
+          size: 8.5,
+          font: r === 0 ? bold : regular,
+          color: rgb(0.12, 0.13, 0.16),
+        });
+      }
+      y -= rowH;
+    }
+  }
+
+  if (pdfDoc.getPageCount() === 0) {
+    pdfDoc.addPage([pageW, pageH]);
+  }
+
+  return await pdfDoc.save();
+}

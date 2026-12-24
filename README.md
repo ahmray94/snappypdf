@@ -1,0 +1,142 @@
+# SnappyPDF
+
+A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, and **Images** — built with **Tauri v2 (Rust + React/TypeScript)**.
+
+> Tiny standalone Windows installer (~2.2 MB) and portable `.exe` (~4.4 MB) with zero Python or runtime dependencies required on Windows 10/11.
+
+---
+
+## Features
+
+### Clutter-Free Workspace
+- Minimal multi-tab interface with drag-and-drop file opening and Recent Files
+- Compact **floating contextual pill toolbar** — only reveals color, stroke, and font controls for the active tool
+- Light & Dark themes
+- Native Windows file dialogs, file associations, and printing (`Ctrl+P`)
+
+### PDF Viewer & Editor
+- Crisp high-DPI rendering, zoom controls, and full-text search (`Ctrl+F`)
+- **Draw & Annotate:** Freehand Pen (`P`), Highlighter (`M`), Rectangle, Ellipse, Arrow, Line, and Eraser (`X`)
+- **Add & Edit Text:** Click anywhere to place styled text boxes (`T`), **Whiteout + Replace (`E`)** to cover and replace existing PDF text in one step, and **Redact (`R`)** for permanent blackout boxes
+- **Sign & Stamp:** Draw or type reusable signatures and insert PNG/JPG image stamps
+- **Page Organizer (`Ctrl+B`):** Drag-to-reorder thumbnails, rotate pages, duplicate, delete, insert blank pages, **Merge PDFs**, and **Extract Page** to a new tab
+- Full Undo/Redo (`Ctrl+Z` / `Ctrl+Y`) and genuine `.pdf` saving via `pdf-lib`
+
+### Image Viewer & Editor
+- Supports `PNG`, `JPG`, `JPEG`, `WebP`, `BMP`, `GIF`
+- Rotate, flip horizontal/vertical, interactive crop, brightness/contrast/grayscale adjustments
+- Annotate with the same drawing, text, shapes, and signature tools
+- Save edited images or **Convert to PDF** in one click
+
+### Word (`.docx`) Quick Editor & PDF Converter
+- Opens `.docx` files into a clean, distraction-free paper editor
+- Headings, bold/italic/underline, alignment, lists, and tables
+- Save back to `.docx` or **Convert to PDF** in one click
+
+### Excel (`.xlsx`, `.xls`, `.csv`) Quick Editor & PDF Converter
+- Multi-sheet spreadsheet grid with formula bar (`=SUM`, `=AVERAGE`, `=MIN`, `=MAX`, `=COUNT`, arithmetic)
+- Insert/delete rows & columns, add sheets, sort columns, quick row filter
+- Save back to `.xlsx` / `.csv` or **Convert to PDF** in one click
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+O` | Open file(s) |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |
+| `Ctrl+P` | Print |
+| `Ctrl+W` | Close active tab |
+| `Ctrl+F` | Find text in PDF |
+| `Ctrl+B` | Toggle PDF page organizer sidebar |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
+| `V` / `H` | Select tool / Hand (Pan) tool |
+| `P` / `M` | Freehand Pen / Highlighter |
+| `T` / `E` / `R` | Add Text / Edit Text (Whiteout) / Redact |
+| `X` / `Del` | Eraser / Delete selected annotation |
+
+---
+
+## Tech Stack
+
+- **Desktop Shell & Backend:** [Tauri v2](https://v2.tauri.app/) (Rust) — fast raw binary file I/O, native Windows dialogs, installer bundling
+- **Frontend UI:** React 19, TypeScript, Vite, Lucide Icons
+- **Document Engines:**
+  - `pdfjs-dist` — high-DPI PDF rendering & text search
+  - `pdf-lib` — PDF saving, annotation embedding, merging, splitting, and PDF conversion
+  - `mammoth` & `docx` — `.docx` reading and writing
+  - `xlsx` (SheetJS) — `.xlsx` / `.xls` / `.csv` reading and writing
+
+---
+
+## Local Development
+
+### Prerequisites (Windows)
+1. [Node.js LTS](https://nodejs.org/)
+2. [Rust (`rustup`)](https://rustup.rs/)
+3. [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload
+
+### Run in Dev Mode
+```bash
+npm install
+npm run tauri dev
+```
+
+### Build Windows Installers & Portable `.exe`
+```bash
+npm run tauri build
+```
+
+Built outputs will be generated at:
+- **NSIS Setup Installer:** `src-tauri/target/release/bundle/nsis/SnappyPDF_<version>_x64-setup.exe`
+- **MSI Installer:** `src-tauri/target/release/bundle/msi/SnappyPDF_<version>_x64_en-US.msi`
+- **Portable Executable:** `src-tauri/target/release/snappypdf.exe`
+
+---
+
+## Project Structure
+
+```text
+snappypdf/
+├── src/
+│   ├── App.tsx                     # Multi-tab shell, shortcuts, drag-and-drop
+│   ├── index.css                   # Light/Dark design tokens & print styles
+│   ├── types/document.ts           # Document, tab, and annotation types
+│   ├── components/
+│   │   ├── HomeScreen.tsx          # Quick start, dropzone, recent files
+│   │   ├── PdfEditor.tsx           # PDF viewer, page organizer, search, undo/redo
+│   │   ├── ImageEditor.tsx         # Image viewer, crop/adjust/annotate, PDF export
+│   │   ├── WordEditor.tsx          # .docx viewer, quick editor, PDF export
+│   │   ├── ExcelEditor.tsx         # .xlsx/.csv grid, formulas, PDF export
+│   │   ├── AnnotationLayer.tsx     # Shared SVG + HTML drawing/text/stamp layer
+│   │   ├── FloatingToolbar.tsx     # Clutter-free contextual floating pill toolbar
+│   │   └── SignatureModal.tsx      # Draw/type reusable signature pad
+│   └── utils/
+│       ├── pdfExport.ts            # pdf-lib serializer & Word/Excel/Image → PDF
+│       ├── docxIO.ts               # .docx reader/writer
+│       ├── xlsxIO.ts               # .xlsx/.csv reader/writer & formula evaluator
+│       └── tauriBridge.ts          # Tauri v2 IPC + native dialogs
+├── src-tauri/
+│   ├── Cargo.toml                  # Rust dependencies & release profile
+│   ├── tauri.conf.json             # App window, file associations, bundle config
+│   ├── capabilities/default.json   # Tauri v2 permissions
+│   ├── icons/                      # App icons (.png & .ico)
+│   └── src/lib.rs                  # Rust commands for raw binary file I/O & CLI args
+└── .github/workflows/release.yml   # Automated Windows installer builds on GitHub
+```
+
+---
+
+## Automated GitHub Releases
+
+Push a version tag (e.g. `v0.1.0`) to automatically build and publish Windows `.exe` and `.msi` installers on your GitHub Releases page:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

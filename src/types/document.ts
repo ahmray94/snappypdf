@@ -1,0 +1,124 @@
+export type DocKind = "pdf" | "image" | "docx" | "xlsx";
+
+export type ToolType =
+  | "select"
+  | "hand"
+  | "pen"
+  | "highlighter"
+  | "text"
+  | "whiteout"
+  | "redact"
+  | "rect"
+  | "ellipse"
+  | "line"
+  | "arrow"
+  | "signature"
+  | "imageStamp"
+  | "eraser";
+
+export type FontFamily = "Helvetica" | "Times" | "Courier";
+
+export interface Point {
+  x: number; // Normalized 0..1 relative to page/canvas width
+  y: number; // Normalized 0..1 relative to page/canvas height
+}
+
+export interface BaseAnnotation {
+  id: string;
+  pageId: string; // matches PageSpec.id (or "image" for ImageEditor)
+  opacity: number;
+}
+
+export interface PathAnnotation extends BaseAnnotation {
+  kind: "pen" | "highlighter";
+  points: Point[];
+  color: string;
+  strokeWidth: number; // in PDF points (at 72 DPI) or image px reference
+}
+
+export interface TextAnnotation extends BaseAnnotation {
+  kind: "text";
+  x: number; // 0..1
+  y: number; // 0..1
+  width: number; // 0..1
+  height: number; // 0..1
+  text: string;
+  color: string;
+  backgroundColor: string; // "transparent" or hex (e.g. "#ffffff" for edit-in-place)
+  fontSize: number; // in points
+  fontFamily: FontFamily;
+  bold: boolean;
+  italic: boolean;
+}
+
+export interface ShapeAnnotation extends BaseAnnotation {
+  kind: "rect" | "ellipse" | "line" | "arrow" | "whiteout" | "redact";
+  x: number; // 0..1
+  y: number; // 0..1
+  width: number; // 0..1 (can be negative for line/arrow end delta)
+  height: number; // 0..1
+  color: string;
+  fillColor: string; // "transparent" or hex
+  strokeWidth: number;
+}
+
+export interface ImageAnnotation extends BaseAnnotation {
+  kind: "signature" | "imageStamp";
+  x: number; // 0..1
+  y: number; // 0..1
+  width: number; // 0..1
+  height: number; // 0..1
+  dataUrl: string; // PNG/JPG data URL
+}
+
+export type Annotation =
+  | PathAnnotation
+  | TextAnnotation
+  | ShapeAnnotation
+  | ImageAnnotation;
+
+export interface ToolStyle {
+  color: string;
+  fillColor: string;
+  strokeWidth: number;
+  opacity: number;
+  fontSize: number;
+  fontFamily: FontFamily;
+  bold: boolean;
+  italic: boolean;
+  textBg: string;
+}
+
+export interface PageSpec {
+  id: string;
+  sourceId: string; // "main" | "blank" | merged source id
+  sourcePageIndex: number; // 0-based index in source PDF (-1 for blank)
+  rotation: number; // 0, 90, 180, 270 (additional delta)
+  width?: number;
+  height?: number;
+}
+
+export interface SheetData {
+  name: string;
+  rows: string[][];
+  colWidths?: number[];
+}
+
+export interface RecentFile {
+  path: string;
+  name: string;
+  kind: DocKind;
+  openedAt: number;
+}
+
+export interface DocumentTab {
+  id: string;
+  title: string;
+  path: string | null; // null for unsaved / newly created docs
+  kind: DocKind;
+  bytes: Uint8Array;
+  dirty: boolean;
+  // Optional pre-populated data for new Word/Excel docs or converted files
+  initialHtml?: string;
+  initialSheets?: SheetData[];
+}

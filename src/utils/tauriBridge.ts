@@ -17,6 +17,7 @@ export function getFileNameFromPath(filePath: string): string {
 export function detectDocKind(filename: string): DocKind | null {
   const ext = getExtension(filename);
   if (ext === "pdf") return "pdf";
+  if (ext === "tif" || ext === "tiff") return "tiff";
   if (["png", "jpg", "jpeg", "webp", "bmp", "gif"].includes(ext)) return "image";
   if (ext === "docx") return "docx";
   if (["xlsx", "xls", "csv"].includes(ext)) return "xlsx";
@@ -66,13 +67,14 @@ export async function pickOpenFiles(
     filterOnly === "pdf"
       ? [{ name: "PDF Documents", extensions: ["pdf"] }]
       : filterOnly === "image"
-      ? [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] }]
+      ? [{ name: "Images & TIFF/Fax", extensions: ["tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "gif"] }]
       : [
           {
             name: "All Supported Documents",
-            extensions: ["pdf", "docx", "xlsx", "xls", "csv", "png", "jpg", "jpeg", "webp", "bmp", "gif"],
+            extensions: ["pdf", "tif", "tiff", "docx", "xlsx", "xls", "csv", "png", "jpg", "jpeg", "webp", "bmp", "gif"],
           },
           { name: "PDF Documents", extensions: ["pdf"] },
+          { name: "TIFF & Fax Files", extensions: ["tif", "tiff"] },
           { name: "Word Documents", extensions: ["docx"] },
           { name: "Excel & CSV", extensions: ["xlsx", "xls", "csv"] },
           { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] },

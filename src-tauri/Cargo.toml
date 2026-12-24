@@ -1,6 +1,6 @@
 [package]
 name = "snappypdf"
-version = "0.1.0"
+version = "0.2.0"
 description = "Snappy, clutter-free PDF, Word, Excel, and Image viewer and editor"
 authors = ["SnappyPDF"]
 edition = "2021"

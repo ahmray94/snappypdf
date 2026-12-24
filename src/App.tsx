@@ -13,6 +13,7 @@ import { PDFDocument } from "pdf-lib";
 import { DocumentTab, RecentFile } from "./types/document";
 import { HomeScreen } from "./components/HomeScreen";
 import { EditorHandle, PdfEditor } from "./components/PdfEditor";
+import { TiffFaxEditor } from "./components/TiffFaxEditor";
 import { ImageEditor } from "./components/ImageEditor";
 import { WordEditor } from "./components/WordEditor";
 import { ExcelEditor } from "./components/ExcelEditor";
@@ -257,7 +258,7 @@ export default function App() {
       } else if (k === "f" && activeTab?.kind === "pdf") {
         e.preventDefault();
         activeEditor?.toggleSearch?.();
-      } else if (k === "b" && activeTab?.kind === "pdf") {
+      } else if (k === "b" && (activeTab?.kind === "pdf" || activeTab?.kind === "tiff")) {
         e.preventDefault();
         activeEditor?.toggleSidebar?.();
       } else if (k === "w" && activeTabId) {
@@ -422,6 +423,14 @@ export default function App() {
             >
               {tab.kind === "pdf" && (
                 <PdfEditor
+                  ref={(el) => {
+                    editorRefs.current.set(tab.id, el);
+                  }}
+                  {...commonProps}
+                />
+              )}
+              {tab.kind === "tiff" && (
+                <TiffFaxEditor
                   ref={(el) => {
                     editorRefs.current.set(tab.id, el);
                   }}

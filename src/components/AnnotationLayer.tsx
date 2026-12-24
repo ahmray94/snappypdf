@@ -87,6 +87,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     currY: number;
   } | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const justCreatedAtRef = useRef<number>(0);
   const [isErasingSwipe, setIsErasingSwipe] = useState(false);
   const [dragging, setDragging] = useState<{
     id: string;
@@ -149,7 +150,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     }
 
     if (tool === "text") {
-      // If clicking empty canvas while editing a blank text box, remove empty one cleanly
+      e.preventDefault();
+      // Remove any previously active empty text box before creating a new one
+      if (editingTextId) {
+        const prevBox = annotations.find((a) => a.id === editingTextId);
+        if (prevBox && prevBox.kind === "text" && !prevBox.text.trim()) {
+          onDelete(editingTextId);
+        }
+      }
       const id = uid();
       const newText: TextAnnotation = {
         id,
@@ -168,6 +176,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         italic: style.italic,
         opacity: 1,
       };
+      justCreatedAtRef.current = Date.now();
       onAdd(newText);
       onSelect(id);
       setEditingTextId(id);
@@ -291,6 +300,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
         if (tool === "whiteout") {
           const textId = uid();
+          justCreatedAtRef.current = Date.now();
           onAdd({
             id: textId,
             pageId,
@@ -752,6 +762,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   return;
                 }
                 onSelect(ann.id);
+                // If user clicks an existing text box while using the Text tool, jump straight into typing
+                if (tool === "text" && !isEditing) {
+                  e.preventDefault();
+                  justCreatedAtRef.current = Date.now();
+                  setEditingTextId(ann.id);
+                  return;
+                }
                 if (!isEditing) {
                   setDragging({
                     id: ann.id,
@@ -768,6 +785,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 onSelect(ann.id);
+                justCreatedAtRef.current = Date.now();
                 setEditingTextId(ann.id);
               }}
             >
@@ -780,7 +798,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     bottom: barBelow ? undefined : "calc(100% + 6px)",
                   }}
                   onPointerDown={(e) => e.stopPropagation()}
-                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseDown={(e) => {
+                    if ((e.target as HTMLElement).tagName !== "SELECT") {
+                      e.preventDefault();
+                    }
+                  }}
                 >
                   <select
                     value={ann.fontFamily}
@@ -877,15 +899,31 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
               {isEditing ? (
                 <textarea
+                  ref={(el) => {
+                    if (el && document.activeElement !== el) {
+                      requestAnimationFrame(() => el.focus());
+                    }
+                  }}
                   autoFocus
                   value={ann.text}
                   placeholder="Type text..."
+                  onPointerDown={(e) => e.stopPropagation()}
                   onChange={(e) => {
                     const ta = e.target;
                     const nextH = Math.max(ann.height, (ta.scrollHeight + 8) / height);
                     onUpdate(ann.id, { text: ta.value, height: nextH }, false);
                   }}
-                  onBlur={() => {
+                  onBlur={(e) => {
+                    // Ignore synthetic blur within 250ms of creating the box or when interacting with inline bar
+                    if (Date.now() - justCreatedAtRef.current < 250) {
+                      const target = e.currentTarget;
+                      requestAnimationFrame(() => target?.focus());
+                      return;
+                    }
+                    const nextFocus = e.relatedTarget as HTMLElement | null;
+                    if (nextFocus && nextFocus.closest(".inline-text-bar")) {
+                      return;
+                    }
                     setEditingTextId(null);
                     if (!ann.text.trim()) {
                       onDelete(ann.id);
@@ -894,6 +932,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   onKeyDown={(e) => {
                     if (e.key === "Escape") {
                       setEditingTextId(null);
+                      if (!ann.text.trim()) {
+                        onDelete(ann.id);
+                      }
                     }
                     e.stopPropagation();
                   }}

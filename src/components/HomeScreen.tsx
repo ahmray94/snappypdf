@@ -37,9 +37,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       <div className="home-hero">
         <h1>SnappyPDF</h1>
         <p>
-          Fast, clutter-free viewing &amp; editing for <strong>PDF</strong>, <strong>Word</strong>,{" "}
-          <strong>Excel</strong>, and <strong>Images</strong>. Draw, annotate, edit text, sign,
-          convert to PDF, save &amp; print.
+          Fast, clutter-free viewing &amp; editing for <strong>PDF</strong>, <strong>TIFF / Fax</strong>,{" "}
+          <strong>Word</strong>, <strong>Excel</strong>, and <strong>Images</strong>. Draw,
+          annotate, edit text, clean up faxes, sign, convert to PDF, save &amp; print.
         </p>
       </div>
 
@@ -62,7 +62,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <FolderOpen size={24} />
         </div>
         <div style={{ fontSize: 15, fontWeight: 600 }}>
-          Drop any PDF, Word, Excel, or Image here
+          Drop any PDF, TIFF/Fax, Word, Excel, or Image here
         </div>
         <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
           or click to browse files &nbsp;•&nbsp; Ctrl+O

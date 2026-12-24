@@ -1,6 +1,6 @@
 # SnappyPDF
 
-A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, and **Images** — built with **Tauri v2 (Rust + React/TypeScript)**.
+A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, **Multi-Page TIFF / Fax**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, and **Images** — built with **Tauri v2 (Rust + React/TypeScript)**.
 
 > Tiny standalone Windows installer (~2.2 MB) and portable `.exe` (~4.4 MB) with zero Python or runtime dependencies required on Windows 10/11.
 
@@ -21,6 +21,13 @@ A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, *
 - **Sign & Stamp:** Draw or type reusable signatures and insert PNG/JPG image stamps
 - **Page Organizer (`Ctrl+B`):** Drag-to-reorder thumbnails, rotate pages, duplicate, delete, insert blank pages, **Merge PDFs**, and **Extract Page** to a new tab
 - Full Undo/Redo (`Ctrl+Z` / `Ctrl+Y`) and genuine `.pdf` saving via `pdf-lib`
+
+### Multi-Page TIFF & Fax Viewer / Editor (IrfanView-Style)
+- Opens single- and multi-page `.tif` / `.tiff` files including **CCITT Group 3 & Group 4 fax compression**, LZW, PackBits, Deflate, and JPEG-in-TIFF
+- **Fax Cleanup Tools:** Auto-fix non-square fax DPI aspect ratio (e.g. 204×98 DPI), **Invert / Negative**, **Despeckle** (dot noise removal), **B&W Clean Threshold**, **Straighten / Deskew (-10° to +10°)**, Contrast, and **Apply to All Pages**
+- **Page Organizer (`Ctrl+B`):** Drag-to-reorder pages, rotate single or all pages 90°, flip, crop, duplicate, delete, append more TIFF/image pages, and export any page as PNG/JPG
+- Full drawing, highlighting, inline text editing, whiteout/redact, and signature stamping on every page
+- Save back to **Multi-Page Color TIFF**, compact **1-bit B&W Fax TIFF**, or **Convert to Multi-Page PDF** in one click
 
 ### Image Viewer & Editor
 - Supports `PNG`, `JPG`, `JPEG`, `WebP`, `BMP`, `GIF`

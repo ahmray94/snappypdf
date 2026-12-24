@@ -193,6 +193,7 @@ textarea {
   flex-shrink: 0;
 }
 .tab-kind-pill.pdf { background: rgba(225, 29, 72, 0.14); color: #e11d48; }
+.tab-kind-pill.tiff { background: rgba(234, 88, 12, 0.14); color: #ea580c; }
 .tab-kind-pill.image { background: rgba(139, 92, 246, 0.14); color: #8b5cf6; }
 .tab-kind-pill.docx { background: rgba(37, 99, 235, 0.14); color: #2563eb; }
 .tab-kind-pill.xlsx { background: rgba(22, 163, 74, 0.14); color: #16a34a; }
@@ -1150,10 +1151,23 @@ textarea {
   cursor: pointer;
 }
 
+.fax-tools-bar {
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  padding: 6px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
 /* Clean native printing */
 @media print {
   .topbar,
   .editor-subbar,
+  .fax-tools-bar,
   .floating-dock-wrap,
   .pdf-sidebar,
   .search-popover,

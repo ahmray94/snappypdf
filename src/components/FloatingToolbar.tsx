@@ -32,8 +32,29 @@ interface FloatingToolbarProps {
   showWhiteoutRedact?: boolean;
 }
 
-const COLORS = ["#111827", "#e11d48", "#2563eb", "#16a34a", "#f59e0b", "#7c3aed", "#ffffff"];
+const COLORS = ["#111827", "#e11d48", "#2563eb", "#16a34a", "#f59e0b", "#7c3aed"];
 const HIGHLIGHT_COLORS = ["#fde047", "#86efac", "#93c5fd", "#fda4af", "#fdba74"];
+const STROKE_PRESETS = [
+  { label: "Fine", size: 1.5, dot: 5 },
+  { label: "Medium", size: 3, dot: 8 },
+  { label: "Bold", size: 5.5, dot: 11 },
+  { label: "Heavy", size: 9, dot: 14 },
+];
+
+const TOOL_HINTS: Partial<Record<ToolType, string>> = {
+  pen: "Draw freely • Esc to finish",
+  highlighter: "Drag to highlight • Esc to finish",
+  text: "Click anywhere to type • Double-click existing text to edit",
+  whiteout: "Drag over existing PDF text to cover & type replacement",
+  redact: "Drag to permanently blackout sensitive info",
+  rect: "Drag to draw rectangle",
+  ellipse: "Drag to draw circle / ellipse",
+  arrow: "Drag to draw arrow",
+  line: "Drag to draw line",
+  signature: "Click anywhere on the page to stamp your signature",
+  imageStamp: "Click anywhere on the page to place image",
+  eraser: "Click or swipe across drawings/annotations to erase",
+};
 
 export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   tool,
@@ -49,58 +70,80 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   const showDrawStyle = tool === "pen" || tool === "highlighter";
   const showShapeStyle = tool === "rect" || tool === "ellipse" || tool === "line" || tool === "arrow";
   const showTextStyle = tool === "text";
+  const hint = TOOL_HINTS[tool];
 
   return (
     <div className="floating-dock-wrap">
-      {/* Contextual options bar — only appears when relevant! */}
+      {/* Subtle non-intrusive mode hint when an active editing tool is picked */}
+      {hint && (
+        <div className="tool-hint-pill">
+          <span
+            className="tool-hint-dot"
+            style={{
+              background:
+                tool === "redact"
+                  ? "#111827"
+                  : tool === "whiteout"
+                  ? "#2563eb"
+                  : tool === "eraser"
+                  ? "#ef4444"
+                  : style.color,
+            }}
+          />
+          <span>{hint}</span>
+        </div>
+      )}
+
+      {/* Contextual style bar — clean presets instead of clutter */}
       {(showDrawStyle || showShapeStyle || showTextStyle || hasSelection) && (
         <div className="floating-subbar">
           {(showDrawStyle || showShapeStyle || showTextStyle) && (
-            <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               {(tool === "highlighter" ? HIGHLIGHT_COLORS : COLORS).map((c) => (
                 <button
                   key={c}
                   className={`swatch-btn ${style.color === c ? "active" : ""}`}
-                  style={{
-                    background: c,
-                    boxShadow: c === "#ffffff" ? "inset 0 0 0 1px #cbd5e1" : undefined,
-                  }}
-                  title={c}
+                  style={{ background: c }}
+                  title={`Color ${c}`}
                   onClick={() => onChangeStyle({ color: c })}
                 />
               ))}
-              <input
-                type="color"
-                value={style.color}
-                onChange={(e) => onChangeStyle({ color: e.target.value })}
-                title="Custom color"
-                style={{
-                  width: 22,
-                  height: 22,
-                  border: "none",
-                  background: "transparent",
-                  cursor: "pointer",
-                  padding: 0,
-                }}
-              />
+              <label className="custom-color-ring" title="Pick custom color">
+                <input
+                  type="color"
+                  value={style.color}
+                  onChange={(e) => onChangeStyle({ color: e.target.value })}
+                />
+              </label>
             </div>
           )}
 
           {(showDrawStyle || showShapeStyle) && (
             <>
               <div className="divider-v" />
-              <label style={{ display: "flex", alignItems: "center", gap: 5, color: "var(--text-secondary)" }}>
-                <span>Size</span>
-                <input
-                  type="range"
-                  min={1}
-                  max={12}
-                  value={style.strokeWidth}
-                  onChange={(e) => onChangeStyle({ strokeWidth: Number(e.target.value) })}
-                  style={{ width: 68, accentColor: "var(--accent)" }}
-                />
-                <span style={{ minWidth: 16, textAlign: "right" }}>{style.strokeWidth}</span>
-              </label>
+              <div style={{ display: "flex", alignItems: "center", gap: 3 }}>
+                {STROKE_PRESETS.map((p) => {
+                  const isActive = Math.abs(style.strokeWidth - p.size) < 1;
+                  return (
+                    <button
+                      key={p.label}
+                      className={`stroke-dot-btn ${isActive ? "active" : ""}`}
+                      title={`${p.label} stroke (${p.size}pt)`}
+                      onClick={() => onChangeStyle({ strokeWidth: p.size })}
+                    >
+                      <span
+                        style={{
+                          width: p.dot,
+                          height: p.dot,
+                          borderRadius: "50%",
+                          background: isActive ? "var(--accent)" : "var(--text-primary)",
+                          display: "block",
+                        }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
             </>
           )}
 
@@ -127,14 +170,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
               <select
                 value={style.fontFamily}
                 onChange={(e) => onChangeStyle({ fontFamily: e.target.value as FontFamily })}
-                style={{
-                  height: 26,
-                  borderRadius: 6,
-                  border: "1px solid var(--border)",
-                  background: "var(--bg-subtle)",
-                  padding: "0 6px",
-                  fontSize: 12,
-                }}
+                className="subbar-select"
               >
                 <option value="Helvetica">Sans</option>
                 <option value="Times">Serif</option>
@@ -143,14 +179,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
               <select
                 value={style.fontSize}
                 onChange={(e) => onChangeStyle({ fontSize: Number(e.target.value) })}
-                style={{
-                  height: 26,
-                  borderRadius: 6,
-                  border: "1px solid var(--border)",
-                  background: "var(--bg-subtle)",
-                  padding: "0 6px",
-                  fontSize: 12,
-                }}
+                className="subbar-select"
               >
                 {[10, 12, 14, 16, 18, 22, 28, 36].map((sz) => (
                   <option key={sz} value={sz}>
@@ -160,7 +189,10 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
               </select>
               <button
                 className={`mini-icon-btn ${style.bold ? "active" : ""}`}
-                style={{ background: style.bold ? "var(--accent-soft)" : undefined, color: style.bold ? "var(--accent)" : undefined }}
+                style={{
+                  background: style.bold ? "var(--accent-soft)" : undefined,
+                  color: style.bold ? "var(--accent)" : undefined,
+                }}
                 title="Bold"
                 onClick={() => onChangeStyle({ bold: !style.bold })}
               >
@@ -168,7 +200,10 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
               </button>
               <button
                 className={`mini-icon-btn ${style.italic ? "active" : ""}`}
-                style={{ background: style.italic ? "var(--accent-soft)" : undefined, color: style.italic ? "var(--accent)" : undefined }}
+                style={{
+                  background: style.italic ? "var(--accent-soft)" : undefined,
+                  color: style.italic ? "var(--accent)" : undefined,
+                }}
                 title="Italic"
                 onClick={() => onChangeStyle({ italic: !style.italic })}
               >
@@ -177,14 +212,14 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
               <button
                 className={`icon-btn ${style.textBg !== "transparent" ? "active" : ""}`}
                 style={{ height: 26, fontSize: 11.5 }}
-                title="Solid white box behind text"
+                title="Solid white background behind text"
                 onClick={() =>
                   onChangeStyle({
                     textBg: style.textBg === "transparent" ? "#ffffff" : "transparent",
                   })
                 }
               >
-                {style.textBg === "transparent" ? "No Fill" : "White BG"}
+                {style.textBg === "transparent" ? "Transparent" : "White BG"}
               </button>
             </>
           )}
@@ -205,7 +240,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
         </div>
       )}
 
-      {/* Main uncluttered floating tool pill */}
+      {/* Main uncluttered floating tool dock */}
       <div className="floating-pill">
         <button
           className={`tool-btn ${tool === "select" ? "active" : ""}`}
@@ -245,7 +280,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
         </button>
         <button
           className={`tool-btn ${tool === "text" ? "active" : ""}`}
-          title="Add Text Box (T)"
+          title="Add Text (T)"
           onClick={() => onSelectTool("text")}
         >
           <Type size={17} />
@@ -255,7 +290,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           <>
             <button
               className={`tool-btn ${tool === "whiteout" ? "active" : ""}`}
-              title="Edit Existing Text (Whiteout + Replace) (E)"
+              title="Edit Existing Text — Whiteout + Replace (E)"
               onClick={() => onSelectTool("whiteout")}
             >
               <Wand2 size={17} />

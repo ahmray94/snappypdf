@@ -473,6 +473,14 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       );
     };
 
+    const rotateAllPages = (delta: number) => {
+      pushHistory();
+      setPages((prev) =>
+        prev.map((p) => ({ ...p, rotation: (p.rotation + delta + 360) % 360 }))
+      );
+      onNotify(`Rotated all ${pages.length} page(s) ${delta > 0 ? "clockwise" : "counter-clockwise"}.`);
+    };
+
     const deletePage = (pageId: string) => {
       if (pages.length <= 1) {
         onNotify("A PDF must have at least one page.");
@@ -629,18 +637,71 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
               <Redo2 size={15} />
             </button>
             <div className="divider-v" />
+            <button
+              className="icon-btn"
+              onClick={() => {
+                const targetId = activePageId || pages[0]?.id;
+                if (targetId) rotatePage(targetId, -90);
+              }}
+              title="Rotate Current Page Left 90°"
+            >
+              <RotateCcw size={15} />
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => {
+                const targetId = activePageId || pages[0]?.id;
+                if (targetId) rotatePage(targetId, 90);
+              }}
+              title="Rotate Current Page Right 90°"
+            >
+              <RotateCw size={15} /> Rotate
+            </button>
+            {pages.length > 1 && (
+              <button
+                className="icon-btn"
+                onClick={() => rotateAllPages(90)}
+                title="Rotate All Pages 90° Right"
+                style={{ fontSize: 11.5 }}
+              >
+                All 90°
+              </button>
+            )}
+            <div className="divider-v" />
             <button className="icon-btn" onClick={mergeAnotherPdf} title="Merge another PDF into this document">
-              <Files size={15} /> Merge PDF
+              <Files size={15} /> Merge
             </button>
             <button className="icon-btn" onClick={extractCurrentPage} title="Split/Extract current page to new tab">
-              <Scissors size={15} /> Extract Page
+              <Scissors size={15} /> Extract
             </button>
           </div>
 
           <div className="subbar-group">
-            <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
-              Page {activeIdx + 1} / {pages.length}
+            <button
+              className="mini-icon-btn"
+              disabled={activeIdx <= 0}
+              onClick={() => {
+                const prev = pages[activeIdx - 1];
+                if (prev) scrollToPage(prev.id);
+              }}
+              title="Previous Page"
+            >
+              <ChevronUp size={15} />
+            </button>
+            <span style={{ color: "var(--text-secondary)", fontSize: 12, fontWeight: 500, minWidth: 52, textAlign: "center" }}>
+              {activeIdx + 1} / {pages.length}
             </span>
+            <button
+              className="mini-icon-btn"
+              disabled={activeIdx >= pages.length - 1}
+              onClick={() => {
+                const next = pages[activeIdx + 1];
+                if (next) scrollToPage(next.id);
+              }}
+              title="Next Page"
+            >
+              <ChevronDown size={15} />
+            </button>
             <div className="divider-v" />
             <button className="icon-btn" onClick={() => setScale((s) => Math.max(0.5, Number((s - 0.15).toFixed(2))))} title="Zoom Out">
               <ZoomOut size={15} />
@@ -792,7 +853,12 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           tool={tool}
           style={style}
           hasSelection={selectedId !== null}
-          onSelectTool={setTool}
+          onSelectTool={(nextTool) => {
+            setTool(nextTool);
+            if (nextTool === "text" && style.color === "#fde047") {
+              setStyle((s) => ({ ...s, color: "#111827" }));
+            }
+          }}
           onChangeStyle={(patch) => setStyle((s) => ({ ...s, ...patch }))}
           onOpenSignature={() => setShowSignatureModal(true)}
           onInsertImageStamp={handleInsertImageStamp}

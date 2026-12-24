@@ -1,12 +1,15 @@
 import React, { useRef, useState } from "react";
+import { Bold, Italic, Minus, Plus, Trash2 } from "lucide-react";
 import {
   Annotation,
+  FontFamily,
   Point,
   ShapeAnnotation,
   TextAnnotation,
   ToolStyle,
   ToolType,
 } from "../types/document";
+import { getHighContrastCursor } from "../utils/cursors";
 
 interface AnnotationLayerProps {
   pageId: string;
@@ -25,6 +28,8 @@ interface AnnotationLayerProps {
   onSwitchTool?: (tool: ToolType) => void;
 }
 
+const INLINE_TEXT_COLORS = ["#111827", "#e11d48", "#2563eb", "#16a34a", "#7c3aed"];
+
 function uid(): string {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }
@@ -33,6 +38,28 @@ function cssFontFamily(fam: TextAnnotation["fontFamily"]): string {
   if (fam === "Times") return 'Georgia, "Times New Roman", serif';
   if (fam === "Courier") return '"Courier New", Consolas, monospace';
   return 'Helvetica, Arial, "Segoe UI", sans-serif';
+}
+
+// Quadratic bezier smoothing so freehand drawing feels silky smooth like a native pen app
+function pointsToSmoothSvgPath(pts: Point[], width: number, height: number): string {
+  if (pts.length === 0) return "";
+  if (pts.length === 1) {
+    const x = pts[0].x * width;
+    const y = pts[0].y * height;
+    return `M ${x.toFixed(1)} ${y.toFixed(1)} L ${(x + 0.1).toFixed(1)} ${(y + 0.1).toFixed(1)}`;
+  }
+  const p0 = pts[0];
+  let d = `M ${(p0.x * width).toFixed(1)} ${(p0.y * height).toFixed(1)}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const curr = pts[i];
+    const next = pts[i + 1];
+    const midX = ((curr.x + next.x) / 2) * width;
+    const midY = ((curr.y + next.y) / 2) * height;
+    d += ` Q ${(curr.x * width).toFixed(1)} ${(curr.y * height).toFixed(1)}, ${midX.toFixed(1)} ${midY.toFixed(1)}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${(last.x * width).toFixed(1)} ${(last.y * height).toFixed(1)}`;
+  return d;
 }
 
 export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
@@ -60,6 +87,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     currY: number;
   } | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [isErasingSwipe, setIsErasingSwipe] = useState(false);
   const [dragging, setDragging] = useState<{
     id: string;
     mode: "move" | "resize";
@@ -91,10 +119,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       return;
     }
 
+    if (tool === "eraser") {
+      setIsErasingSwipe(true);
+      onSelect(null);
+      return;
+    }
+
     if (tool === "pen" || tool === "highlighter") {
       e.currentTarget.setPointerCapture(e.pointerId);
       setDraftPoints([pt]);
       onSelect(null);
+      setEditingTextId(null);
       return;
     }
 
@@ -109,18 +144,20 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       e.currentTarget.setPointerCapture(e.pointerId);
       setDraftShape({ startX: pt.x, startY: pt.y, currX: pt.x, currY: pt.y });
       onSelect(null);
+      setEditingTextId(null);
       return;
     }
 
     if (tool === "text") {
+      // If clicking empty canvas while editing a blank text box, remove empty one cleanly
       const id = uid();
       const newText: TextAnnotation = {
         id,
         pageId,
         kind: "text",
-        x: Math.min(pt.x, 0.75),
+        x: Math.min(pt.x, 0.72),
         y: Math.min(pt.y, 0.92),
-        width: 0.28,
+        width: 0.3,
         height: 0.055,
         text: "",
         color: style.color,
@@ -189,7 +226,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     if (draftPoints) {
       const pt = getNormPoint(e);
       const last = draftPoints[draftPoints.length - 1];
-      if (Math.hypot(pt.x - last.x, pt.y - last.y) > 0.0025) {
+      if (Math.hypot(pt.x - last.x, pt.y - last.y) > 0.002) {
         setDraftPoints((prev) => (prev ? [...prev, pt] : [pt]));
       }
       return;
@@ -202,6 +239,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   };
 
   const handlePointerUp = () => {
+    if (isErasingSwipe) {
+      setIsErasingSwipe(false);
+    }
+
     if (dragging) {
       setDragging(null);
       return;
@@ -214,7 +255,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           pageId,
           kind: tool === "highlighter" ? "highlighter" : "pen",
           points: draftPoints,
-          color: tool === "highlighter" ? style.color : style.color,
+          color: style.color,
           strokeWidth: tool === "highlighter" ? Math.max(14, style.strokeWidth * 4) : style.strokeWidth,
           opacity: tool === "highlighter" ? 0.35 : style.opacity,
         });
@@ -248,8 +289,6 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         };
         onAdd(shape);
 
-        // Super ergonomic: after drawing a Whiteout box over existing PDF text,
-        // automatically place an editable text box on top so replacing PDF text is 1 step!
         if (tool === "whiteout") {
           const textId = uid();
           onAdd({
@@ -258,12 +297,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             kind: "text",
             x,
             y,
-            width: Math.max(w, 0.14),
-            height: Math.max(h, 0.035),
+            width: Math.max(w, 0.16),
+            height: Math.max(h, 0.036),
             text: "",
             color: "#111827",
             backgroundColor: "transparent",
-            fontSize: Math.max(9, Math.min(28, Math.round((h * height) / scale * 0.72))),
+            fontSize: Math.max(9, Math.min(28, Math.round(((h * height) / scale) * 0.72))),
             fontFamily: style.fontFamily,
             bold: false,
             italic: false,
@@ -277,18 +316,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     }
   };
 
-  const cursorStyle = (() => {
-    if (tool === "hand") return "grab";
-    if (tool === "select") return "default";
-    if (tool === "text") return "text";
-    if (tool === "eraser") return "not-allowed";
-    return "crosshair";
-  })();
+  const cursorStyle = getHighContrastCursor(tool, style.color);
 
-  const pointsToSvg = (pts: Point[]) =>
-    pts.map((p) => `${(p.x * width).toFixed(1)},${(p.y * height).toFixed(1)}`).join(" ");
-
-  const renderArrowHead = (sx: number, sy: number, ex: number, ey: number, strokeW: number, color: string, opacity: number) => {
+  const renderArrowHead = (
+    sx: number,
+    sy: number,
+    ex: number,
+    ey: number,
+    strokeW: number,
+    color: string,
+    opacity: number
+  ) => {
     const angle = Math.atan2(ey - sy, ex - sx);
     const headLen = Math.max(10, strokeW * 4);
     const x1 = ex + Math.cos(angle + Math.PI * 0.82) * headLen;
@@ -323,8 +361,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerLeave={() => setIsErasingSwipe(false)}
     >
-      {/* Vector SVG layer: paths & shapes */}
+      {/* Vector SVG layer: smooth paths & shapes */}
       <svg
         width={width}
         height={height}
@@ -332,27 +371,42 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       >
         {annotations.map((ann) => {
           const isSel = ann.id === selectedId;
-          const hitProps = {
-            style: {
-              pointerEvents: tool === "select" || tool === "eraser" ? ("stroke" as const) : ("none" as const),
-              cursor: tool === "eraser" ? "pointer" : "move",
-            },
-            onPointerDown: (e: React.PointerEvent) => {
-              e.stopPropagation();
-              if (tool === "eraser") {
-                onDelete(ann.id);
-              } else if (tool === "select") {
-                onSelect(ann.id);
-              }
-            },
+          const handleEraseOrSelect = (e: React.PointerEvent) => {
+            e.stopPropagation();
+            if (tool === "eraser") {
+              onDelete(ann.id);
+            } else if (tool === "select") {
+              onSelect(ann.id);
+              setEditingTextId(null);
+            }
           };
 
           if (ann.kind === "pen" || ann.kind === "highlighter") {
             const sw = Math.max(1.5, ann.strokeWidth * scale);
+            const pathD = pointsToSmoothSvgPath(ann.points, width, height);
             return (
               <g key={ann.id}>
-                <polyline
-                  points={pointsToSvg(ann.points)}
+                {/* Wider invisible hit target so selecting/erasing thin strokes is effortless */}
+                {(tool === "select" || tool === "eraser") && (
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={Math.max(14, sw + 8)}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{
+                      pointerEvents: "stroke",
+                      cursor: tool === "eraser" ? cursorStyle : "pointer",
+                    }}
+                    onPointerDown={handleEraseOrSelect}
+                    onPointerEnter={() => {
+                      if (tool === "eraser" && isErasingSwipe) onDelete(ann.id);
+                    }}
+                  />
+                )}
+                <path
+                  d={pathD}
                   fill="none"
                   stroke={ann.color}
                   strokeWidth={sw}
@@ -361,18 +415,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   opacity={ann.kind === "highlighter" ? 0.35 : ann.opacity}
                   style={{
                     mixBlendMode: ann.kind === "highlighter" ? "multiply" : "normal",
-                    pointerEvents: tool === "select" || tool === "eraser" ? "stroke" : "none",
-                    cursor: tool === "eraser" ? "pointer" : "pointer",
+                    pointerEvents: "none",
                   }}
-                  onPointerDown={hitProps.onPointerDown}
                 />
                 {isSel && (
-                  <polyline
-                    points={pointsToSvg(ann.points)}
+                  <path
+                    d={pathD}
                     fill="none"
                     stroke="#e11d48"
                     strokeWidth={1.5}
                     strokeDasharray="4 3"
+                    style={{ pointerEvents: "none" }}
                   />
                 )}
               </g>
@@ -397,7 +450,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 strokeDasharray={isSel ? "4 3" : undefined}
                 style={{
                   pointerEvents: tool === "select" || tool === "eraser" ? "all" : "none",
-                  cursor: tool === "eraser" ? "pointer" : "move",
+                  cursor: tool === "eraser" ? cursorStyle : "move",
+                }}
+                onPointerEnter={() => {
+                  if (tool === "eraser" && isErasingSwipe) onDelete(ann.id);
                 }}
                 onPointerDown={(e) => {
                   e.stopPropagation();
@@ -436,7 +492,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 opacity={ann.opacity}
                 style={{
                   pointerEvents: tool === "select" || tool === "eraser" ? "all" : "none",
-                  cursor: tool === "eraser" ? "pointer" : "move",
+                  cursor: tool === "eraser" ? cursorStyle : "move",
+                }}
+                onPointerEnter={() => {
+                  if (tool === "eraser" && isErasingSwipe) onDelete(ann.id);
                 }}
                 onPointerDown={(e) => {
                   e.stopPropagation();
@@ -475,7 +534,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 opacity={ann.opacity}
                 style={{
                   pointerEvents: tool === "select" || tool === "eraser" ? "all" : "none",
-                  cursor: tool === "eraser" ? "pointer" : "move",
+                  cursor: tool === "eraser" ? cursorStyle : "move",
+                }}
+                onPointerEnter={() => {
+                  if (tool === "eraser" && isErasingSwipe) onDelete(ann.id);
                 }}
                 onPointerDown={(e) => {
                   e.stopPropagation();
@@ -505,7 +567,25 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             const ey = (ann.y + ann.height) * height;
             const sw = Math.max(1.5, ann.strokeWidth * scale);
             return (
-              <g key={ann.id} {...hitProps}>
+              <g key={ann.id}>
+                {(tool === "select" || tool === "eraser") && (
+                  <line
+                    x1={sx}
+                    y1={sy}
+                    x2={ex}
+                    y2={ey}
+                    stroke="transparent"
+                    strokeWidth={Math.max(14, sw + 8)}
+                    style={{
+                      pointerEvents: "stroke",
+                      cursor: tool === "eraser" ? cursorStyle : "pointer",
+                    }}
+                    onPointerDown={handleEraseOrSelect}
+                    onPointerEnter={() => {
+                      if (tool === "eraser" && isErasingSwipe) onDelete(ann.id);
+                    }}
+                  />
+                )}
                 <line
                   x1={sx}
                   y1={sy}
@@ -534,10 +614,10 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
           return null;
         })}
 
-        {/* Active drawing preview */}
+        {/* Smooth active freehand drawing preview */}
         {draftPoints && draftPoints.length >= 2 && (
-          <polyline
-            points={pointsToSvg(draftPoints)}
+          <path
+            d={pointsToSmoothSvgPath(draftPoints, width, height)}
             fill="none"
             stroke={style.color}
             strokeWidth={
@@ -548,85 +628,122 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             strokeLinecap="round"
             strokeLinejoin="round"
             opacity={tool === "highlighter" ? 0.35 : style.opacity}
+            style={{ mixBlendMode: tool === "highlighter" ? "multiply" : "normal" }}
           />
         )}
 
-        {draftShape && (() => {
-          const sx = draftShape.startX * width;
-          const sy = draftShape.startY * height;
-          const ex = draftShape.currX * width;
-          const ey = draftShape.currY * height;
-          const rx = Math.min(sx, ex);
-          const ry = Math.min(sy, ey);
-          const rw = Math.abs(ex - sx);
-          const rh = Math.abs(ey - sy);
-          const sw = Math.max(1.5, style.strokeWidth * scale);
-          if (tool === "whiteout") {
-            return <rect x={rx} y={ry} width={rw} height={rh} fill="#ffffff" stroke="#e11d48" strokeDasharray="4 3" />;
-          }
-          if (tool === "redact") {
-            return <rect x={rx} y={ry} width={rw} height={rh} fill="#000000" stroke="#e11d48" strokeDasharray="4 3" />;
-          }
-          if (tool === "rect") {
-            return (
-              <rect
-                x={rx}
-                y={ry}
-                width={rw}
-                height={rh}
-                fill={style.fillColor !== "transparent" ? style.fillColor : "none"}
-                fillOpacity={0.25}
-                stroke={style.color}
-                strokeWidth={sw}
-              />
-            );
-          }
-          if (tool === "ellipse") {
-            return (
-              <ellipse
-                cx={rx + rw / 2}
-                cy={ry + rh / 2}
-                rx={rw / 2}
-                ry={rh / 2}
-                fill={style.fillColor !== "transparent" ? style.fillColor : "none"}
-                fillOpacity={0.25}
-                stroke={style.color}
-                strokeWidth={sw}
-              />
-            );
-          }
-          if (tool === "line" || tool === "arrow") {
-            return (
-              <g>
-                <line x1={sx} y1={sy} x2={ex} y2={ey} stroke={style.color} strokeWidth={sw} strokeLinecap="round" />
-                {tool === "arrow" && renderArrowHead(sx, sy, ex, ey, sw, style.color, 1)}
-              </g>
-            );
-          }
-          return null;
-        })()}
+        {draftShape &&
+          (() => {
+            const sx = draftShape.startX * width;
+            const sy = draftShape.startY * height;
+            const ex = draftShape.currX * width;
+            const ey = draftShape.currY * height;
+            const rx = Math.min(sx, ex);
+            const ry = Math.min(sy, ey);
+            const rw = Math.abs(ex - sx);
+            const rh = Math.abs(ey - sy);
+            const sw = Math.max(1.5, style.strokeWidth * scale);
+            if (tool === "whiteout") {
+              return (
+                <rect
+                  x={rx}
+                  y={ry}
+                  width={rw}
+                  height={rh}
+                  fill="#ffffff"
+                  stroke="#2563eb"
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                />
+              );
+            }
+            if (tool === "redact") {
+              return (
+                <rect
+                  x={rx}
+                  y={ry}
+                  width={rw}
+                  height={rh}
+                  fill="#000000"
+                  stroke="#e11d48"
+                  strokeWidth={1.5}
+                  strokeDasharray="4 3"
+                />
+              );
+            }
+            if (tool === "rect") {
+              return (
+                <rect
+                  x={rx}
+                  y={ry}
+                  width={rw}
+                  height={rh}
+                  fill={style.fillColor !== "transparent" ? style.fillColor : "none"}
+                  fillOpacity={0.25}
+                  stroke={style.color}
+                  strokeWidth={sw}
+                />
+              );
+            }
+            if (tool === "ellipse") {
+              return (
+                <ellipse
+                  cx={rx + rw / 2}
+                  cy={ry + rh / 2}
+                  rx={rw / 2}
+                  ry={rh / 2}
+                  fill={style.fillColor !== "transparent" ? style.fillColor : "none"}
+                  fillOpacity={0.25}
+                  stroke={style.color}
+                  strokeWidth={sw}
+                />
+              );
+            }
+            if (tool === "line" || tool === "arrow") {
+              return (
+                <g>
+                  <line
+                    x1={sx}
+                    y1={sy}
+                    x2={ex}
+                    y2={ey}
+                    stroke={style.color}
+                    strokeWidth={sw}
+                    strokeLinecap="round"
+                  />
+                  {tool === "arrow" && renderArrowHead(sx, sy, ex, ey, sw, style.color, 1)}
+                </g>
+              );
+            }
+            return null;
+          })()}
       </svg>
 
-      {/* Interactive HTML layer: text boxes & image/signature stamps */}
+      {/* Interactive HTML layer: clean text boxes with inline mini-toolbar & stamps */}
       {annotations.map((ann) => {
         if (ann.kind === "text") {
           const isSel = ann.id === selectedId;
           const isEditing = ann.id === editingTextId;
+          const showInlineBar = isSel || isEditing;
+          const topPx = ann.y * height;
+          const barBelow = topPx < 48;
+
           return (
             <div
               key={ann.id}
+              className={`text-ann-box ${isSel || isEditing ? "selected" : ""}`}
               style={{
                 position: "absolute",
                 left: ann.x * width,
-                top: ann.y * height,
-                width: Math.max(60, ann.width * width),
-                minHeight: Math.max(24, ann.height * height),
+                top: topPx,
+                width: Math.max(76, ann.width * width),
+                minHeight: Math.max(26, ann.height * height),
                 background: ann.backgroundColor,
-                border: isSel || isEditing ? "1.5px solid #e11d48" : "1px dashed transparent",
-                borderRadius: 3,
-                padding: "2px 4px",
-                cursor: tool === "eraser" ? "pointer" : isEditing ? "text" : "move",
-                zIndex: isSel ? 12 : 6,
+                cursor: tool === "eraser" ? cursorStyle : isEditing ? cursorStyle : "move",
+                zIndex: showInlineBar ? 18 : 6,
+              }}
+              onPointerEnter={() => {
+                if (tool === "eraser" && isErasingSwipe) onDelete(ann.id);
               }}
               onPointerDown={(e) => {
                 e.stopPropagation();
@@ -650,15 +767,124 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
               }}
               onDoubleClick={(e) => {
                 e.stopPropagation();
+                onSelect(ann.id);
                 setEditingTextId(ann.id);
               }}
             >
+              {/* Crisp floating inline mini-toolbar right above (or below) the active text box */}
+              {showInlineBar && (
+                <div
+                  className="inline-text-bar"
+                  style={{
+                    top: barBelow ? "calc(100% + 6px)" : undefined,
+                    bottom: barBelow ? undefined : "calc(100% + 6px)",
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => e.preventDefault()}
+                >
+                  <select
+                    value={ann.fontFamily}
+                    onChange={(e) =>
+                      onUpdate(ann.id, { fontFamily: e.target.value as FontFamily }, true)
+                    }
+                    className="inline-bar-select"
+                    title="Font family"
+                  >
+                    <option value="Helvetica">Sans</option>
+                    <option value="Times">Serif</option>
+                    <option value="Courier">Mono</option>
+                  </select>
+
+                  <div className="inline-bar-sep" />
+
+                  <button
+                    className="inline-bar-btn"
+                    title="Smaller text"
+                    onClick={() =>
+                      onUpdate(ann.id, { fontSize: Math.max(8, ann.fontSize - 2) }, true)
+                    }
+                  >
+                    <Minus size={12} />
+                  </button>
+                  <span className="inline-bar-size">{ann.fontSize}</span>
+                  <button
+                    className="inline-bar-btn"
+                    title="Larger text"
+                    onClick={() =>
+                      onUpdate(ann.id, { fontSize: Math.min(72, ann.fontSize + 2) }, true)
+                    }
+                  >
+                    <Plus size={12} />
+                  </button>
+
+                  <div className="inline-bar-sep" />
+
+                  <button
+                    className={`inline-bar-btn ${ann.bold ? "active" : ""}`}
+                    title="Bold"
+                    onClick={() => onUpdate(ann.id, { bold: !ann.bold }, true)}
+                  >
+                    <Bold size={12} />
+                  </button>
+                  <button
+                    className={`inline-bar-btn ${ann.italic ? "active" : ""}`}
+                    title="Italic"
+                    onClick={() => onUpdate(ann.id, { italic: !ann.italic }, true)}
+                  >
+                    <Italic size={12} />
+                  </button>
+
+                  <div className="inline-bar-sep" />
+
+                  {INLINE_TEXT_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      className={`inline-bar-dot ${ann.color === c ? "active" : ""}`}
+                      style={{ background: c }}
+                      title={`Text color ${c}`}
+                      onClick={() => onUpdate(ann.id, { color: c }, true)}
+                    />
+                  ))}
+
+                  <div className="inline-bar-sep" />
+
+                  <button
+                    className={`inline-bar-chip ${ann.backgroundColor !== "transparent" ? "active" : ""}`}
+                    title="Toggle solid white background behind text"
+                    onClick={() =>
+                      onUpdate(
+                        ann.id,
+                        { backgroundColor: ann.backgroundColor === "transparent" ? "#ffffff" : "transparent" },
+                        true
+                      )
+                    }
+                  >
+                    BG
+                  </button>
+
+                  <button
+                    className="inline-bar-btn danger"
+                    title="Delete text box"
+                    onClick={() => {
+                      setEditingTextId(null);
+                      onDelete(ann.id);
+                    }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              )}
+
               {isEditing ? (
                 <textarea
                   autoFocus
                   value={ann.text}
                   placeholder="Type text..."
-                  onChange={(e) => onUpdate(ann.id, { text: e.target.value }, false)}
+                  onChange={(e) => {
+                    const ta = e.target;
+                    const nextH = Math.max(ann.height, (ta.scrollHeight + 8) / height);
+                    onUpdate(ann.id, { text: ta.value, height: nextH }, false);
+                  }}
                   onBlur={() => {
                     setEditingTextId(null);
                     if (!ann.text.trim()) {
@@ -678,14 +904,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     border: "none",
                     outline: "none",
                     resize: "none",
+                    overflow: "hidden",
                     background: "transparent",
                     color: ann.color,
+                    caretColor: "#111827",
                     fontSize: ann.fontSize * scale,
                     fontFamily: cssFontFamily(ann.fontFamily),
                     fontWeight: ann.bold ? 700 : 400,
                     fontStyle: ann.italic ? "italic" : "normal",
-                    lineHeight: 1.25,
+                    lineHeight: 1.28,
                     userSelect: "text",
+                    cursor: cursorStyle,
                   }}
                 />
               ) : (
@@ -696,13 +925,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     fontFamily: cssFontFamily(ann.fontFamily),
                     fontWeight: ann.bold ? 700 : 400,
                     fontStyle: ann.italic ? "italic" : "normal",
-                    lineHeight: 1.25,
+                    lineHeight: 1.28,
                     whiteSpace: "pre-wrap",
                     wordBreak: "break-word",
                     minHeight: 18,
                   }}
                 >
-                  {ann.text || <span style={{ opacity: 0.4 }}>Double-click to type</span>}
+                  {ann.text || <span style={{ opacity: 0.45 }}>Double-click to type</span>}
                 </div>
               )}
               {isSel && !isEditing && (
@@ -721,17 +950,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       origH: ann.height,
                     });
                   }}
-                  style={{
-                    position: "absolute",
-                    right: -5,
-                    bottom: -5,
-                    width: 10,
-                    height: 10,
-                    borderRadius: 3,
-                    background: "#e11d48",
-                    border: "1.5px solid #fff",
-                    cursor: "nwse-resize",
-                  }}
+                  className="ann-resize-handle"
                 />
               )}
             </div>
@@ -750,8 +969,12 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 width: ann.width * width,
                 height: ann.height * height,
                 border: isSel ? "1.5px solid #e11d48" : "1px solid transparent",
-                cursor: tool === "eraser" ? "pointer" : "move",
+                borderRadius: 4,
+                cursor: tool === "eraser" ? cursorStyle : "move",
                 zIndex: isSel ? 12 : 7,
+              }}
+              onPointerEnter={() => {
+                if (tool === "eraser" && isErasingSwipe) onDelete(ann.id);
               }}
               onPointerDown={(e) => {
                 e.stopPropagation();
@@ -791,17 +1014,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       origH: ann.height,
                     });
                   }}
-                  style={{
-                    position: "absolute",
-                    right: -5,
-                    bottom: -5,
-                    width: 10,
-                    height: 10,
-                    borderRadius: 3,
-                    background: "#e11d48",
-                    border: "1.5px solid #fff",
-                    cursor: "nwse-resize",
-                  }}
+                  className="ann-resize-handle"
                 />
               )}
             </div>

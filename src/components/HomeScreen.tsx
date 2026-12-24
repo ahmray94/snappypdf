@@ -3,8 +3,8 @@ import {
   FilePlus2,
   FileSpreadsheet,
   FileText,
-  Files,
   FolderOpen,
+  Layers,
   Trash2,
 } from "lucide-react";
 import { RecentFile } from "../types/document";
@@ -16,7 +16,7 @@ interface HomeScreenProps {
   onNewBlankPdf: () => void;
   onNewWordDoc: () => void;
   onNewSpreadsheet: () => void;
-  onMergePdfs: () => void;
+  onOpenBatch: () => void;
   onOpenRecent: (file: RecentFile) => void;
   onClearRecent: () => void;
 }
@@ -28,7 +28,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onNewBlankPdf,
   onNewWordDoc,
   onNewSpreadsheet,
-  onMergePdfs,
+  onOpenBatch,
   onOpenRecent,
   onClearRecent,
 }) => {
@@ -78,11 +78,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
         </button>
 
-        <button className="quick-card" onClick={onMergePdfs}>
-          <Files size={20} color="#f59e0b" />
+        <button className="quick-card" onClick={onOpenBatch}>
+          <Layers size={20} color="#f59e0b" />
           <div>
-            <div className="quick-card-title">Merge PDFs</div>
-            <div className="quick-card-sub">Combine multiple files</div>
+            <div className="quick-card-title">Batch Convert / Combine</div>
+            <div className="quick-card-sub">TIFF, images &amp; docs → PDF</div>
           </div>
         </button>
 

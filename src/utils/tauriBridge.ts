@@ -147,6 +147,20 @@ export async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+export async function pickFolder(): Promise<string | null> {
+  if (!isTauriEnv()) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({ directory: true, multiple: false });
+  if (!selected || Array.isArray(selected)) return null;
+  return selected;
+}
+
+export async function listSupportedFilesInDir(dir: string): Promise<string[]> {
+  if (!isTauriEnv()) return [];
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<string[]>("list_supported_files_in_dir", { dir });
+}
+
 export async function getStartupFiles(): Promise<string[]> {
   if (!isTauriEnv()) return [];
   try {

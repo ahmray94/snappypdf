@@ -24,6 +24,7 @@ import { Annotation, DocumentTab, OcrLineResult, ToolStyle, ToolType } from "../
 import { AnnotationLayer } from "./AnnotationLayer";
 import { FloatingToolbar } from "./FloatingToolbar";
 import { SignatureModal } from "./SignatureModal";
+import { StampModal } from "./StampModal";
 import { OcrModal } from "./OcrModal";
 import { EditorHandle } from "./PdfEditor";
 import { canvasesWithOcrToSearchablePdfBytes, imageCanvasToPdfBytes } from "../utils/pdfExport";
@@ -79,6 +80,7 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
     const [redoStack, setRedoStack] = useState<Annotation[][]>([]);
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [showSignatureModal, setShowSignatureModal] = useState(false);
+    const [showStampModal, setShowStampModal] = useState(false);
     const [pendingStampUrl, setPendingStampUrl] = useState<string | null>(null);
     const [ocrBusy, setOcrBusy] = useState(false);
     const [ocrLines, setOcrLines] = useState<OcrLineResult[]>([]);
@@ -676,6 +678,7 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
           onSelectTool={setTool}
           onChangeStyle={(patch) => setStyle((s) => ({ ...s, ...patch }))}
           onOpenSignature={() => setShowSignatureModal(true)}
+          onOpenStamp={() => setShowStampModal(true)}
           onInsertImageStamp={handleInsertImageStamp}
           onDeleteSelected={() => {
             if (!selectedId) return;
@@ -693,6 +696,18 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
               setTool("signature");
               setShowSignatureModal(false);
               onNotify("Click on the image to place your signature.");
+            }}
+          />
+        )}
+
+        {showStampModal && (
+          <StampModal
+            onClose={() => setShowStampModal(false)}
+            onApply={(dataUrl, label) => {
+              setPendingStampUrl(dataUrl);
+              setTool("imageStamp");
+              setShowStampModal(false);
+              onNotify(`Click on the image to place "${label}" stamp.`);
             }}
           />
         )}

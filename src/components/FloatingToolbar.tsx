@@ -14,6 +14,7 @@ import {
   PenTool,
   Pencil,
   Square,
+  Stamp,
   Trash2,
   Type,
   Wand2,
@@ -27,6 +28,7 @@ interface FloatingToolbarProps {
   onSelectTool: (tool: ToolType) => void;
   onChangeStyle: (patch: Partial<ToolStyle>) => void;
   onOpenSignature: () => void;
+  onOpenStamp?: () => void;
   onInsertImageStamp: () => void;
   onDeleteSelected: () => void;
   showWhiteoutRedact?: boolean;
@@ -63,6 +65,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   onSelectTool,
   onChangeStyle,
   onOpenSignature,
+  onOpenStamp,
   onInsertImageStamp,
   onDeleteSelected,
   showWhiteoutRedact = true,
@@ -345,6 +348,15 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
         >
           <PenTool size={17} />
         </button>
+        {onOpenStamp && (
+          <button
+            className="tool-btn"
+            title="Quick Stamps (APPROVED, PAID, CONFIDENTIAL, Date)"
+            onClick={onOpenStamp}
+          >
+            <Stamp size={17} />
+          </button>
+        )}
         <button
           className={`tool-btn ${tool === "imageStamp" ? "active" : ""}`}
           title="Insert Image / Stamp"

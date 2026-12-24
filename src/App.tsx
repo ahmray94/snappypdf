@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   FileOutput,
   FolderOpen,
+  Layers,
   Moon,
   Plus,
   Printer,
@@ -9,9 +10,9 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { PDFDocument } from "pdf-lib";
 import { DocumentTab, RecentFile } from "./types/document";
 import { HomeScreen } from "./components/HomeScreen";
+import { BatchModal } from "./components/BatchModal";
 import { EditorHandle, PdfEditor } from "./components/PdfEditor";
 import { TiffFaxEditor } from "./components/TiffFaxEditor";
 import { ImageEditor } from "./components/ImageEditor";
@@ -43,6 +44,7 @@ export default function App() {
     return (localStorage.getItem("snappypdf_theme") as "light" | "dark") || "light";
   });
   const [isDragging, setIsDragging] = useState(false);
+  const [showBatchModal, setShowBatchModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const editorRefs = useRef<Map<string, EditorHandle | null>>(new Map());
@@ -189,29 +191,6 @@ export default function App() {
     setActiveTabId(id);
   }, []);
 
-  const handleMergePdfs = useCallback(async () => {
-    const picked = await pickOpenFiles(true, "pdf");
-    if (picked.length === 0) return;
-    try {
-      const merged = await PDFDocument.create();
-      for (const file of picked) {
-        const src = await PDFDocument.load(file.bytes, { ignoreEncryption: true });
-        const copied = await merged.copyPages(src, src.getPageIndices());
-        copied.forEach((p) => merged.addPage(p));
-      }
-      const bytes = await merged.save();
-      const id = tabUid();
-      setTabs((prev) => [
-        ...prev,
-        { id, title: "Merged.pdf", path: null, kind: "pdf", bytes, dirty: true },
-      ]);
-      setActiveTabId(id);
-      notify(`Merged ${picked.length} PDF file(s)!`);
-    } catch (err) {
-      notify(`Merge failed: ${String(err)}`);
-    }
-  }, [notify]);
-
   const openGeneratedPdfTab = useCallback((title: string, bytes: Uint8Array) => {
     const id = tabUid();
     setTabs((prev) => [
@@ -341,6 +320,9 @@ export default function App() {
           <button className="icon-btn" onClick={handleBrowseOpen} title="Open File (Ctrl+O)">
             <FolderOpen size={15} /> Open
           </button>
+          <button className="icon-btn" onClick={() => setShowBatchModal(true)} title="Batch Convert & Combine Folder/Files to PDF">
+            <Layers size={15} /> Batch
+          </button>
 
           {activeTab && (
             <>
@@ -389,7 +371,7 @@ export default function App() {
             onNewBlankPdf={handleNewBlankPdf}
             onNewWordDoc={handleNewWordDoc}
             onNewSpreadsheet={handleNewSpreadsheet}
-            onMergePdfs={handleMergePdfs}
+            onOpenBatch={() => setShowBatchModal(true)}
             onOpenRecent={(f) => openPaths([f.path])}
             onClearRecent={() => {
               clearRecentFiles();
@@ -470,6 +452,14 @@ export default function App() {
         <div className="drop-overlay">
           <div className="drop-overlay-pill">Drop to open in SnappyPDF</div>
         </div>
+      )}
+
+      {showBatchModal && (
+        <BatchModal
+          onClose={() => setShowBatchModal(false)}
+          onOpenCombinedPdf={openGeneratedPdfTab}
+          onNotify={notify}
+        />
       )}
 
       {toast && <div className="toast-banner">{toast}</div>}

@@ -20,8 +20,11 @@ A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, *
 - **Add & Edit Text:** Click anywhere to place styled text boxes (`T`) with an inline floating formatting bar, **Click-to-Edit Existing PDF Text (`E`)** (click any existing text line to edit in place or drag to whiteout), and **Redact (`R`)** for permanent blackout boxes
 - **Fillable PDF Forms:** Click directly into interactive AcroForm fields (text inputs, checkboxes, radio buttons, dropdowns), fill them out, and save editable or flattened PDFs
 - **Built-In Offline Windows OCR:** Native `Windows.Media.Ocr` integration (zero extra installer bloat!) to extract copyable text or create searchable PDFs from scanned PDFs, TIFF faxes, and images
-- **Sign & Stamp:** Draw or type reusable signatures and insert PNG/JPG image stamps
-- **Page Organizer (`Ctrl+B`):** Drag-to-reorder thumbnails, `Ctrl+Click` / `Shift+Click` multi-page selection for batch rotate/extract/delete, rotate single or all pages 90°, duplicate, delete, insert blank pages, **Merge PDFs**, and **Extract Pages**
+- **Sign & Stamp:** Draw or type reusable signatures, one-click **Quick Stamps** (`APPROVED`, `PAID`, `CONFIDENTIAL`, `DRAFT`, `RECEIVED + Date`, custom stamps), and insert PNG/JPG image stamps
+- **Watermarks & Page Numbers:** Add diagonal/horizontal watermarks and automatic `Page X of Y` headers/footers across all pages (with cover-page skip)
+- **Compress & Password Protect:** One-click **Compress PDF** (Email / Balanced / High Quality presets) and **128-bit Password Protect** (with print/copy/edit permissions + unlock prompt when opening encrypted PDFs)
+- **Page Organizer & Bookmarks (`Ctrl+B`):** Thumbnail sidebar + **PDF Bookmarks / Outline** table of contents, drag-to-reorder thumbnails, `Ctrl+Click` / `Shift+Click` multi-page selection, rotate single or all pages 90°, **Split by Page Range** (`1-3, 4-10, 11-15` or every N pages), **Merge PDFs**, and **Extract Pages**
+- **Batch Convert & Combine (IrfanView-Style):** Queue files or an entire folder of TIFF faxes, images, Word docs, Excel sheets, and PDFs → combine into one ordered PDF or batch-convert each file to PDF in one click
 - Full Undo/Redo (`Ctrl+Z` / `Ctrl+Y`) and genuine `.pdf` saving via `pdf-lib`
 
 ### Multi-Page TIFF & Fax Viewer / Editor (IrfanView-Style)

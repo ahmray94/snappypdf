@@ -37,6 +37,7 @@ import { Annotation, DocumentTab, OcrLineResult, ToolStyle, ToolType } from "../
 import { AnnotationLayer } from "./AnnotationLayer";
 import { FloatingToolbar } from "./FloatingToolbar";
 import { SignatureModal } from "./SignatureModal";
+import { StampModal } from "./StampModal";
 import { OcrModal } from "./OcrModal";
 import { EditorHandle } from "./PdfEditor";
 import {
@@ -387,6 +388,7 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
     const [showSidebar, setShowSidebar] = useState(false);
     const [showFaxPanel, setShowFaxPanel] = useState(true);
     const [showSignatureModal, setShowSignatureModal] = useState(false);
+    const [showStampModal, setShowStampModal] = useState(false);
     const [pendingStampUrl, setPendingStampUrl] = useState<string | null>(null);
 
     const [cropPageId, setCropPageId] = useState<string | null>(null);
@@ -1291,6 +1293,7 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
           }}
           onChangeStyle={(patch) => setStyle((st) => ({ ...st, ...patch }))}
           onOpenSignature={() => setShowSignatureModal(true)}
+          onOpenStamp={() => setShowStampModal(true)}
           onInsertImageStamp={handleInsertImageStamp}
           onDeleteSelected={() => {
             if (!selectedId) return;
@@ -1308,6 +1311,18 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
               setTool("signature");
               setShowSignatureModal(false);
               onNotify("Click anywhere on a page to stamp your signature.");
+            }}
+          />
+        )}
+
+        {showStampModal && (
+          <StampModal
+            onClose={() => setShowStampModal(false)}
+            onApply={(dataUrl, label) => {
+              setPendingStampUrl(dataUrl);
+              setTool("imageStamp");
+              setShowStampModal(false);
+              onNotify(`Click anywhere on a page to place "${label}" stamp.`);
             }}
           />
         )}

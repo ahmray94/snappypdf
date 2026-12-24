@@ -150,6 +150,39 @@ export interface PdfFormField {
   fontSize?: number;
 }
 
+export interface WatermarkConfig {
+  enabled: boolean;
+  text: string;
+  color: string;
+  opacity: number; // 0.08..0.6
+  fontSize: number; // 28..96
+  angle: number; // -45, 0, 45
+}
+
+export type PageNumberPosition =
+  | "bottom-center"
+  | "bottom-right"
+  | "bottom-left"
+  | "top-center"
+  | "top-right";
+
+export interface PageNumberConfig {
+  enabled: boolean;
+  format: "page-of" | "page-only" | "number-only";
+  prefix: string;
+  position: PageNumberPosition;
+  startNumber: number;
+  skipFirstPage: boolean;
+  fontSize: number;
+  color: string;
+}
+
+export interface PdfOutlineNode {
+  title: string;
+  pageIndex: number | null;
+  items: PdfOutlineNode[];
+}
+
 export interface DocumentTab {
   id: string;
   title: string;

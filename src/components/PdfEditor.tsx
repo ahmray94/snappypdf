@@ -9,13 +9,18 @@ import React, {
 import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
+  BookOpen,
   ChevronDown,
   ChevronUp,
   CopyPlus,
+  Droplets,
   FilePlus2,
   Files,
+  Lock,
   Maximize2,
+  Minimize,
   Minimize2,
+  MoreHorizontal,
   PanelLeft,
   Redo2,
   RotateCcw,
@@ -33,20 +38,33 @@ import {
   Annotation,
   DocumentTab,
   OcrLineResult,
+  PageNumberConfig,
   PageSpec,
   PdfFormField,
+  PdfOutlineNode,
   PdfTextSpan,
   ToolStyle,
   ToolType,
+  WatermarkConfig,
 } from "../types/document";
 import { AnnotationLayer } from "./AnnotationLayer";
 import { FloatingToolbar } from "./FloatingToolbar";
 import { SignatureModal } from "./SignatureModal";
+import { StampModal } from "./StampModal";
 import { OcrModal } from "./OcrModal";
+import {
+  CompressPdfModal,
+  CompressPreset,
+  ProtectPdfModal,
+  SplitPdfModal,
+  WatermarkPageNumModal,
+} from "./PdfToolsModals";
 import { PdfFormOverlay, PdfTextOverlay } from "./PdfInteractiveOverlays";
-import { buildEditedPdfBytes } from "../utils/pdfExport";
+import { buildEditedPdfBytes, compressCanvasesToPdfBytes } from "../utils/pdfExport";
+import { encryptPdfBytes } from "../utils/pdfSecurity";
 import {
   canvasToPngBytes,
+  pickFolder,
   pickOpenFiles,
   pickSaveFile,
   runOcrOnPngBytes,
@@ -111,13 +129,71 @@ function mergeTextSpansIntoLines(raw: PdfTextSpan[]): PdfTextSpan[] {
   return merged;
 }
 
+const DEFAULT_WATERMARK: WatermarkConfig = {
+  enabled: false,
+  text: "CONFIDENTIAL",
+  color: "#dc2626",
+  opacity: 0.2,
+  fontSize: 56,
+  angle: 45,
+};
+
+const DEFAULT_PAGE_NUMBERS: PageNumberConfig = {
+  enabled: false,
+  format: "page-of",
+  prefix: "",
+  position: "bottom-center",
+  startNumber: 1,
+  skipFirstPage: false,
+  fontSize: 10,
+  color: "#4b5563",
+};
+
+async function resolveOutlineItems(
+  proxy: pdfjsLib.PDFDocumentProxy,
+  rawItems: unknown[]
+): Promise<PdfOutlineNode[]> {
+  const out: PdfOutlineNode[] = [];
+  for (const item of rawItems) {
+    const it = item as { title?: string; dest?: unknown; items?: unknown[] };
+    let pageIndex: number | null = null;
+    try {
+      let dest = it.dest;
+      if (typeof dest === "string") {
+        dest = await proxy.getDestination(dest);
+      }
+      if (Array.isArray(dest) && dest[0]) {
+        if (typeof dest[0] === "number") {
+          pageIndex = dest[0];
+        } else {
+          pageIndex = await proxy.getPageIndex(dest[0] as Parameters<typeof proxy.getPageIndex>[0]);
+        }
+      }
+    } catch {
+      pageIndex = null;
+    }
+    const children = Array.isArray(it.items) && it.items.length > 0
+      ? await resolveOutlineItems(proxy, it.items)
+      : [];
+    out.push({
+      title: it.title || "Untitled Section",
+      pageIndex,
+      items: children,
+    });
+  }
+  return out;
+}
+
 interface PdfPageCardProps {
   spec: PageSpec;
   index: number;
+  totalPages: number;
   pdfProxy: pdfjsLib.PDFDocumentProxy | null;
   scale: number;
   tool: ToolType;
   style: ToolStyle;
+  watermark: WatermarkConfig;
+  pageNumbers: PageNumberConfig;
   annotations: Annotation[];
   selectedId: string | null;
   forceEditId: string | null;
@@ -140,10 +216,13 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
   ({
     spec,
     index,
+    totalPages,
     pdfProxy,
     scale,
     tool,
     style,
+    watermark,
+    pageNumbers,
     annotations,
     selectedId,
     forceEditId,
@@ -377,6 +456,74 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
         </div>
         <canvas ref={canvasRef} style={{ display: "block" }} />
 
+        {/* Live non-destructive Watermark preview */}
+        {watermark.enabled && watermark.text.trim() && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              pointerEvents: "none",
+              overflow: "hidden",
+              zIndex: 3,
+            }}
+          >
+            <span
+              style={{
+                color: watermark.color,
+                opacity: watermark.opacity,
+                fontSize: watermark.fontSize * scale,
+                fontWeight: 800,
+                transform: `rotate(${-watermark.angle}deg)`,
+                whiteSpace: "nowrap",
+                letterSpacing: "0.06em",
+              }}
+            >
+              {watermark.text}
+            </span>
+          </div>
+        )}
+
+        {/* Live non-destructive Page Number preview */}
+        {pageNumbers.enabled && !(pageNumbers.skipFirstPage && index === 0) && (() => {
+          const num = index + pageNumbers.startNumber;
+          const tot = totalPages + pageNumbers.startNumber - 1;
+          const part =
+            pageNumbers.format === "page-of"
+              ? `Page ${num} of ${tot}`
+              : pageNumbers.format === "page-only"
+              ? `Page ${num}`
+              : `${num}`;
+          const text = pageNumbers.prefix.trim() ? `${pageNumbers.prefix.trim()}  •  ${part}` : part;
+          const isTop = pageNumbers.position.startsWith("top");
+          const align = pageNumbers.position.endsWith("left")
+            ? "flex-start"
+            : pageNumbers.position.endsWith("right")
+            ? "flex-end"
+            : "center";
+          return (
+            <div
+              style={{
+                position: "absolute",
+                left: 36 * scale,
+                right: 36 * scale,
+                top: isTop ? 18 * scale : undefined,
+                bottom: isTop ? undefined : 18 * scale,
+                display: "flex",
+                justifyContent: align,
+                pointerEvents: "none",
+                zIndex: 3,
+                fontSize: pageNumbers.fontSize * scale,
+                color: pageNumbers.color,
+              }}
+            >
+              <span>{text}</span>
+            </div>
+          );
+        })()}
+
         <PdfTextOverlay
           width={dims.w}
           height={dims.h}
@@ -501,8 +648,28 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [forceEditId, setForceEditId] = useState<string | null>(null);
     const [showSidebar, setShowSidebar] = useState(false);
+    const [sidebarTab, setSidebarTab] = useState<"pages" | "outline">("pages");
+    const [outlineNodes, setOutlineNodes] = useState<PdfOutlineNode[]>([]);
+    const [showToolsMenu, setShowToolsMenu] = useState(false);
     const [showSignatureModal, setShowSignatureModal] = useState(false);
+    const [showStampModal, setShowStampModal] = useState(false);
+    const [showCompressModal, setShowCompressModal] = useState(false);
+    const [compressBusy, setCompressBusy] = useState(false);
+    const [compressProgress, setCompressProgress] = useState("");
+    const [showProtectModal, setShowProtectModal] = useState(false);
+    const [protectBusy, setProtectBusy] = useState(false);
+    const [showWatermarkModal, setShowWatermarkModal] = useState(false);
+    const [showSplitModal, setShowSplitModal] = useState(false);
+    const [splitBusy, setSplitBusy] = useState(false);
+    const [watermark, setWatermark] = useState<WatermarkConfig>(DEFAULT_WATERMARK);
+    const [pageNumbers, setPageNumbers] = useState<PageNumberConfig>(DEFAULT_PAGE_NUMBERS);
     const [pendingStampUrl, setPendingStampUrl] = useState<string | null>(null);
+
+    // Password-protected PDF unlock state
+    const [passwordRequired, setPasswordRequired] = useState(false);
+    const [passwordInput, setPasswordInput] = useState("");
+    const [passwordError, setPasswordError] = useState("");
+    const [unlockAttempt, setUnlockAttempt] = useState<string | undefined>(undefined);
 
     // Search state
     const [showSearch, setShowSearch] = useState(false);
@@ -516,14 +683,19 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
 
     const totalFormFields = Object.values(formCountsByPage).reduce((a, b) => a + b, 0);
 
-    // Initial PDF load
+    // Initial PDF load (supports unlocking password-protected PDFs + extracting Bookmarks/Outline!)
     useEffect(() => {
       let alive = true;
       const load = async () => {
         try {
-          const loadingTask = pdfjsLib.getDocument({ data: tab.bytes.slice() });
+          const loadingTask = pdfjsLib.getDocument({
+            data: tab.bytes.slice(),
+            password: unlockAttempt,
+          });
           const proxy = await loadingTask.promise;
           if (!alive) return;
+          setPasswordRequired(false);
+          setPasswordError("");
           const nextProxies = new Map<string, pdfjsLib.PDFDocumentProxy>();
           nextProxies.set("main", proxy);
           setProxies(nextProxies);
@@ -539,15 +711,35 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           }
           setPages(specs);
           setActivePageId(specs[0]?.id || null);
+
+          // Load Bookmarks / Table of Contents if present
+          try {
+            const rawOutline = await proxy.getOutline();
+            if (alive && rawOutline && rawOutline.length > 0) {
+              const resolved = await resolveOutlineItems(proxy, rawOutline);
+              if (alive) setOutlineNodes(resolved);
+            } else if (alive) {
+              setOutlineNodes([]);
+            }
+          } catch {
+            if (alive) setOutlineNodes([]);
+          }
         } catch (err) {
-          onNotify(`Could not render PDF: ${String(err)}`);
+          if (!alive) return;
+          const e = err as { name?: string; code?: number };
+          if (e?.name === "PasswordException") {
+            setPasswordRequired(true);
+            setPasswordError(e.code === 2 ? "Incorrect password. Please try again." : "");
+          } else {
+            onNotify(`Could not render PDF: ${String(err)}`);
+          }
         }
       };
       load();
       return () => {
         alive = false;
       };
-    }, [tab.id]);
+    }, [tab.id, unlockAttempt]);
 
     // Ctrl + Mouse Wheel smooth zoom
     useEffect(() => {
@@ -781,7 +973,9 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           annotations,
           formValues,
           flattenFormsOnSave,
-          ocrLayersByPage
+          ocrLayersByPage,
+          watermark,
+          pageNumbers
         );
         const base = tab.title.replace(/\.pdf$/i, "");
         onOpenNewPdfTab(`${base}_searchable.pdf`, bytes);
@@ -789,6 +983,157 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         onNotify("Created searchable PDF with embedded OCR text layer!");
       } catch (err) {
         onNotify(`Could not create searchable PDF: ${String(err)}`);
+      }
+    };
+
+    const handleCompressPdf = async (preset: CompressPreset) => {
+      if (compressBusy || pages.length === 0) return;
+      setCompressBusy(true);
+      try {
+        const targetDpi = preset === "small" ? 110 : preset === "balanced" ? 150 : 200;
+        const jpegQ = preset === "small" ? 0.62 : preset === "balanced" ? 0.76 : 0.86;
+        const renderScale = targetDpi / 72;
+
+        // First produce current edited PDF bytes so annotations/watermarks/forms are included
+        setCompressProgress("Preparing document...");
+        const editedBytes = await buildEditedPdfBytes(
+          sources,
+          pages,
+          annotations,
+          formValues,
+          true,
+          ocrLayersByPage,
+          watermark,
+          pageNumbers
+        );
+        const tempProxy = await pdfjsLib.getDocument({ data: editedBytes.slice() }).promise;
+        const items: Array<{
+          canvas: HTMLCanvasElement;
+          pageWidthPt: number;
+          pageHeightPt: number;
+          ocrLines?: OcrLineResult[];
+        }> = [];
+
+        for (let i = 0; i < tempProxy.numPages; i++) {
+          setCompressProgress(`Compressing page ${i + 1} of ${tempProxy.numPages}...`);
+          const page = await tempProxy.getPage(i + 1);
+          const baseVp = page.getViewport({ scale: 1 });
+          const vp = page.getViewport({ scale: renderScale });
+          const c = document.createElement("canvas");
+          c.width = Math.round(vp.width);
+          c.height = Math.round(vp.height);
+          const ctx = c.getContext("2d")!;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, c.width, c.height);
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          items.push({
+            canvas: c,
+            pageWidthPt: baseVp.width,
+            pageHeightPt: baseVp.height,
+            ocrLines: pages[i] ? ocrLayersByPage[pages[i].id] : undefined,
+          });
+        }
+
+        setCompressProgress("Packing compressed PDF...");
+        const compressedBytes = await compressCanvasesToPdfBytes(items, jpegQ);
+        const origMb = (tab.bytes.length / (1024 * 1024)).toFixed(2);
+        const newMb = (compressedBytes.length / (1024 * 1024)).toFixed(2);
+        const pct = Math.max(0, Math.round((1 - compressedBytes.length / Math.max(tab.bytes.length, 1)) * 100));
+        const base = tab.title.replace(/\.pdf$/i, "");
+        onOpenNewPdfTab(`${base}_compressed.pdf`, compressedBytes);
+        setShowCompressModal(false);
+        onNotify(`Compressed PDF: ${origMb} MB → ${newMb} MB (${pct}% smaller)`);
+      } catch (err) {
+        onNotify(`Compression failed: ${String(err)}`);
+      } finally {
+        setCompressBusy(false);
+        setCompressProgress("");
+      }
+    };
+
+    const handleProtectPdf = async (opts: {
+      userPassword: string;
+      ownerPassword: string;
+      allowPrint: boolean;
+      allowCopy: boolean;
+      allowModify: boolean;
+    }) => {
+      if (protectBusy) return;
+      setProtectBusy(true);
+      try {
+        const base = tab.title.replace(/\.pdf$/i, "");
+        const targetPath = await pickSaveFile(`${base}_protected.pdf`, ["pdf"], "Protected PDF");
+        if (!targetPath) return;
+        const editedBytes = await buildEditedPdfBytes(
+          sources,
+          pages,
+          annotations,
+          formValues,
+          flattenFormsOnSave,
+          ocrLayersByPage,
+          watermark,
+          pageNumbers
+        );
+        const encryptedBytes = await encryptPdfBytes(editedBytes, opts);
+        await writeFileBytes(targetPath, encryptedBytes);
+        const savedName = targetPath.split(/[/\\]/).pop() || `${base}_protected.pdf`;
+        setShowProtectModal(false);
+        onNotify(`Saved password-protected PDF: ${savedName}`);
+      } catch (err) {
+        onNotify(`Encryption failed: ${String(err)}`);
+      } finally {
+        setProtectBusy(false);
+      }
+    };
+
+    const handleSplitPdf = async (
+      ranges: Array<{ label: string; indices: number[] }>,
+      saveToFolder: boolean
+    ) => {
+      if (splitBusy || ranges.length === 0) return;
+      setSplitBusy(true);
+      try {
+        let outDir: string | null = null;
+        if (saveToFolder) {
+          outDir = await pickFolder();
+          if (!outDir) {
+            setSplitBusy(false);
+            return;
+          }
+        }
+        const base = tab.title.replace(/\.pdf$/i, "");
+        for (let i = 0; i < ranges.length; i++) {
+          const r = ranges[i];
+          const subset = r.indices.map((idx) => pages[idx]).filter(Boolean);
+          if (subset.length === 0) continue;
+          const bytes = await buildEditedPdfBytes(
+            sources,
+            subset,
+            annotations,
+            formValues,
+            true,
+            ocrLayersByPage,
+            watermark,
+            pageNumbers
+          );
+          const fileName = `${base}_part${i + 1}_${r.label}.pdf`;
+          if (saveToFolder && outDir) {
+            const sep = outDir.endsWith("\\") || outDir.endsWith("/") ? "" : "\\";
+            await writeFileBytes(`${outDir}${sep}${fileName}`, bytes);
+          } else {
+            onOpenNewPdfTab(fileName, bytes);
+          }
+        }
+        setShowSplitModal(false);
+        onNotify(
+          saveToFolder
+            ? `Split into ${ranges.length} PDF file(s) in ${outDir}`
+            : `Split into ${ranges.length} new tab(s).`
+        );
+      } catch (err) {
+        onNotify(`Split failed: ${String(err)}`);
+      } finally {
+        setSplitBusy(false);
       }
     };
 
@@ -1050,7 +1395,9 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             annotations,
             formValues,
             flattenFormsOnSave,
-            ocrLayersByPage
+            ocrLayersByPage,
+            watermark,
+            pageNumbers
           );
           let targetPath = saveAs ? null : tab.path;
           if (!targetPath) {
@@ -1066,7 +1413,20 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           onNotify(`Save failed: ${String(err)}`);
         }
       },
-      [sources, pages, annotations, formValues, flattenFormsOnSave, ocrLayersByPage, tab.path, tab.title, onUpdateTabMeta, onNotify]
+      [
+        sources,
+        pages,
+        annotations,
+        formValues,
+        flattenFormsOnSave,
+        ocrLayersByPage,
+        watermark,
+        pageNumbers,
+        tab.path,
+        tab.title,
+        onUpdateTabMeta,
+        onNotify,
+      ]
     );
 
     useImperativeHandle(
@@ -1181,17 +1541,67 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             >
               <ScanText size={15} /> {ocrBusy ? "OCR..." : "OCR"}
             </button>
-            {pages.length > 1 && (
+            <div style={{ position: "relative" }}>
               <button
-                className="icon-btn"
-                disabled={ocrBusy}
-                style={{ fontSize: 11.5 }}
-                onClick={() => runOcr(true)}
-                title="Run offline Windows OCR on all pages"
+                className={`icon-btn ${showToolsMenu ? "active" : ""}`}
+                onClick={() => setShowToolsMenu((m) => !m)}
+                title="Split, Watermark, Page Numbers, Compress, Password Protect & OCR All"
               >
-                OCR All
+                <MoreHorizontal size={15} /> Tools
               </button>
-            )}
+              {showToolsMenu && (
+                <div className="tools-dropdown" onMouseLeave={() => setShowToolsMenu(false)}>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      setShowSplitModal(true);
+                    }}
+                  >
+                    <Scissors size={14} /> Split by Page Range...
+                  </button>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      setShowWatermarkModal(true);
+                    }}
+                  >
+                    <Droplets size={14} /> Watermark &amp; Page Numbers...
+                  </button>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      setShowCompressModal(true);
+                    }}
+                  >
+                    <Minimize size={14} /> Compress / Shrink PDF...
+                  </button>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      setShowProtectModal(true);
+                    }}
+                  >
+                    <Lock size={14} /> Password Protect PDF...
+                  </button>
+                  {pages.length > 1 && (
+                    <button
+                      className="tools-dropdown-item"
+                      disabled={ocrBusy}
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        runOcr(true);
+                      }}
+                    >
+                      <ScanText size={14} /> OCR All Pages ({pages.length})
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
             {totalFormFields > 0 && (
               <>
                 <div className="divider-v" />
@@ -1299,118 +1709,219 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           {showSidebar && (
             <aside className="pdf-sidebar">
               <div className="pdf-sidebar-header">
-                <span>Pages</span>
-                <span style={{ fontWeight: 400, color: "var(--text-muted)", fontSize: 11 }}>Ctrl+Click multi</span>
+                <div style={{ display: "flex", gap: 4 }}>
+                  <button
+                    className={`icon-btn ${sidebarTab === "pages" ? "active" : ""}`}
+                    style={{ height: 24, fontSize: 11.5, padding: "0 8px" }}
+                    onClick={() => setSidebarTab("pages")}
+                  >
+                    Pages
+                  </button>
+                  <button
+                    className={`icon-btn ${sidebarTab === "outline" ? "active" : ""}`}
+                    style={{ height: 24, fontSize: 11.5, padding: "0 8px" }}
+                    onClick={() => setSidebarTab("outline")}
+                  >
+                    <BookOpen size={12} /> Outline
+                  </button>
+                </div>
               </div>
-              <div className="pdf-sidebar-actions">
-                <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={insertBlankPage}>
-                  <FilePlus2 size={13} /> Blank
-                </button>
-                <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={mergeAnotherPdf}>
-                  <Files size={13} /> Merge
-                </button>
-              </div>
-              {selectedPageIds.size > 0 && (
-                <div className="batch-bar">
-                  <span>{selectedPageIds.size} selected</span>
-                  <div style={{ display: "flex", gap: 2 }}>
-                    <button className="mini-icon-btn" title="Rotate selected 90°" onClick={() => rotateSelectedPages(90)}>
-                      <RotateCw size={12} />
+
+              {sidebarTab === "outline" ? (
+                <div className="pdf-thumbs-list" style={{ gap: 2 }}>
+                  {outlineNodes.length === 0 ? (
+                    <div style={{ padding: 14, fontSize: 12, color: "var(--text-muted)", textAlign: "center" }}>
+                      This PDF has no embedded bookmarks / table of contents.
+                    </div>
+                  ) : (
+                    (() => {
+                      const renderNodes = (nodes: PdfOutlineNode[], depth = 0): React.ReactNode =>
+                        nodes.map((node, i) => (
+                          <React.Fragment key={`${depth}-${i}-${node.title}`}>
+                            <button
+                              className="outline-item-btn"
+                              style={{ paddingLeft: 10 + depth * 14 }}
+                              onClick={() => {
+                                if (node.pageIndex !== null && pages[node.pageIndex]) {
+                                  scrollToPage(pages[node.pageIndex].id);
+                                }
+                              }}
+                              title={node.title}
+                            >
+                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
+                                {node.title}
+                              </span>
+                              {node.pageIndex !== null && (
+                                <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                                  {node.pageIndex + 1}
+                                </span>
+                              )}
+                            </button>
+                            {node.items.length > 0 && renderNodes(node.items, depth + 1)}
+                          </React.Fragment>
+                        ));
+                      return renderNodes(outlineNodes);
+                    })()
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="pdf-sidebar-actions">
+                    <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={insertBlankPage}>
+                      <FilePlus2 size={13} /> Blank
                     </button>
-                    <button className="mini-icon-btn" title="Extract selected pages" onClick={extractSelectedPages}>
-                      <Scissors size={12} />
+                    <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={mergeAnotherPdf}>
+                      <Files size={13} /> Merge
                     </button>
-                    <button className="mini-icon-btn danger" title="Delete selected pages" onClick={deleteSelectedPages}>
-                      <Trash2 size={12} />
-                    </button>
-                    <button className="mini-icon-btn" title="Clear selection" onClick={() => setSelectedPageIds(new Set())}>
-                      <X size={12} />
+                    <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={() => setShowSplitModal(true)}>
+                      <Scissors size={13} /> Split
                     </button>
                   </div>
-                </div>
-              )}
-              <div className="pdf-thumbs-list">
-                {pages.map((spec, idx) => {
-                  const isMulti = selectedPageIds.has(spec.id);
-                  return (
-                    <div
-                      key={spec.id}
-                      draggable
-                      onDragStart={() => {
-                        dragIndexRef.current = idx;
-                      }}
-                      onDragOver={(e) => e.preventDefault()}
-                      onDrop={() => {
-                        const from = dragIndexRef.current;
-                        if (from === null || from === idx) return;
-                        pushHistory();
-                        setPages((prev) => {
-                          const next = [...prev];
-                          const [moved] = next.splice(from, 1);
-                          next.splice(idx, 0, moved);
-                          return next;
-                        });
-                        dragIndexRef.current = null;
-                      }}
-                      className={`thumb-card ${isMulti ? "multi-selected" : spec.id === activePageId ? "active" : ""}`}
-                      onClick={(e) => handleThumbClick(e, spec, idx)}
-                    >
-                      <div className="thumb-canvas-wrap">
-                        <PageThumb spec={spec} pdfProxy={proxies.get(spec.sourceId) || null} />
-                      </div>
-                      <div className="thumb-footer">
-                        <span style={{ fontWeight: 600 }}>{idx + 1}</span>
-                        <div className="thumb-mini-actions" onClick={(e) => e.stopPropagation()}>
-                          <button className="mini-icon-btn" title="Rotate Left" onClick={() => rotatePage(spec.id, -90)}>
-                            <RotateCcw size={12} />
-                          </button>
-                          <button className="mini-icon-btn" title="Rotate Right" onClick={() => rotatePage(spec.id, 90)}>
-                            <RotateCw size={12} />
-                          </button>
-                          <button className="mini-icon-btn" title="Duplicate Page" onClick={() => duplicatePage(spec.id)}>
-                            <CopyPlus size={12} />
-                          </button>
-                          <button className="mini-icon-btn danger" title="Delete Page" onClick={() => deletePage(spec.id)}>
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
+                  {selectedPageIds.size > 0 && (
+                    <div className="batch-bar">
+                      <span>{selectedPageIds.size} selected</span>
+                      <div style={{ display: "flex", gap: 2 }}>
+                        <button className="mini-icon-btn" title="Rotate selected 90°" onClick={() => rotateSelectedPages(90)}>
+                          <RotateCw size={12} />
+                        </button>
+                        <button className="mini-icon-btn" title="Extract selected pages" onClick={extractSelectedPages}>
+                          <Scissors size={12} />
+                        </button>
+                        <button className="mini-icon-btn danger" title="Delete selected pages" onClick={deleteSelectedPages}>
+                          <Trash2 size={12} />
+                        </button>
+                        <button className="mini-icon-btn" title="Clear selection" onClick={() => setSelectedPageIds(new Set())}>
+                          <X size={12} />
+                        </button>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
+                  )}
+                  <div className="pdf-thumbs-list">
+                    {pages.map((spec, idx) => {
+                      const isMulti = selectedPageIds.has(spec.id);
+                      return (
+                        <div
+                          key={spec.id}
+                          draggable
+                          onDragStart={() => {
+                            dragIndexRef.current = idx;
+                          }}
+                          onDragOver={(e) => e.preventDefault()}
+                          onDrop={() => {
+                            const from = dragIndexRef.current;
+                            if (from === null || from === idx) return;
+                            pushHistory();
+                            setPages((prev) => {
+                              const next = [...prev];
+                              const [moved] = next.splice(from, 1);
+                              next.splice(idx, 0, moved);
+                              return next;
+                            });
+                            dragIndexRef.current = null;
+                          }}
+                          className={`thumb-card ${isMulti ? "multi-selected" : spec.id === activePageId ? "active" : ""}`}
+                          onClick={(e) => handleThumbClick(e, spec, idx)}
+                        >
+                          <div className="thumb-canvas-wrap">
+                            <PageThumb spec={spec} pdfProxy={proxies.get(spec.sourceId) || null} />
+                          </div>
+                          <div className="thumb-footer">
+                            <span style={{ fontWeight: 600 }}>{idx + 1}</span>
+                            <div className="thumb-mini-actions" onClick={(e) => e.stopPropagation()}>
+                              <button className="mini-icon-btn" title="Rotate Left" onClick={() => rotatePage(spec.id, -90)}>
+                                <RotateCcw size={12} />
+                              </button>
+                              <button className="mini-icon-btn" title="Rotate Right" onClick={() => rotatePage(spec.id, 90)}>
+                                <RotateCw size={12} />
+                              </button>
+                              <button className="mini-icon-btn" title="Duplicate Page" onClick={() => duplicatePage(spec.id)}>
+                                <CopyPlus size={12} />
+                              </button>
+                              <button className="mini-icon-btn danger" title="Delete Page" onClick={() => deletePage(spec.id)}>
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
             </aside>
           )}
 
           <div ref={viewportRef} className="pdf-viewport">
-            {pages.map((spec, idx) => (
-              <div key={spec.id} onMouseEnter={() => setActivePageId(spec.id)}>
-                <PdfPageCard
-                  spec={spec}
-                  index={idx}
-                  pdfProxy={proxies.get(spec.sourceId) || null}
-                  scale={scale}
-                  tool={tool}
-                  style={style}
-                  annotations={annotations.filter((a) => a.pageId === spec.id)}
-                  selectedId={selectedId}
-                  forceEditId={forceEditId}
-                  pendingStampUrl={pendingStampUrl}
-                  isSearchMatch={searchMatches.includes(spec.id)}
-                  ocrLines={ocrLayersByPage[spec.id]}
-                  formValues={formValues}
-                  onFormValueChange={handleFormValueChange}
-                  onReportFormCount={handleReportFormCount}
-                  onReportBaseSize={handleReportBaseSize}
-                  onClickEditSpan={handleClickEditSpan}
-                  onSelect={setSelectedId}
-                  onAdd={handleAddAnnotation}
-                  onUpdate={handleUpdateAnnotation}
-                  onDelete={handleDeleteAnnotation}
-                  onSwitchTool={setTool}
+            {passwordRequired ? (
+              <div className="modal-card" style={{ marginTop: 60, width: 380 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <Lock size={18} color="var(--accent)" />
+                  <h3 style={{ fontSize: 15.5, fontWeight: 700 }}>Password-Protected PDF</h3>
+                </div>
+                <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                  Enter the password to unlock and view <strong>{tab.title}</strong>.
+                </div>
+                <input
+                  autoFocus
+                  type="password"
+                  placeholder="PDF password..."
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && passwordInput) setUnlockAttempt(passwordInput);
+                  }}
+                  style={{
+                    height: 36,
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg-subtle)",
+                    padding: "0 10px",
+                    outline: "none",
+                    userSelect: "text",
+                  }}
                 />
+                {passwordError && <div style={{ fontSize: 12, color: "#ef4444" }}>{passwordError}</div>}
+                <button
+                  className="icon-btn primary"
+                  onClick={() => setUnlockAttempt(passwordInput)}
+                  disabled={!passwordInput}
+                >
+                  Unlock PDF
+                </button>
               </div>
-            ))}
+            ) : (
+              pages.map((spec, idx) => (
+                <div key={spec.id} onMouseEnter={() => setActivePageId(spec.id)}>
+                  <PdfPageCard
+                    spec={spec}
+                    index={idx}
+                    totalPages={pages.length}
+                    pdfProxy={proxies.get(spec.sourceId) || null}
+                    scale={scale}
+                    tool={tool}
+                    style={style}
+                    watermark={watermark}
+                    pageNumbers={pageNumbers}
+                    annotations={annotations.filter((a) => a.pageId === spec.id)}
+                    selectedId={selectedId}
+                    forceEditId={forceEditId}
+                    pendingStampUrl={pendingStampUrl}
+                    isSearchMatch={searchMatches.includes(spec.id)}
+                    ocrLines={ocrLayersByPage[spec.id]}
+                    formValues={formValues}
+                    onFormValueChange={handleFormValueChange}
+                    onReportFormCount={handleReportFormCount}
+                    onReportBaseSize={handleReportBaseSize}
+                    onClickEditSpan={handleClickEditSpan}
+                    onSelect={setSelectedId}
+                    onAdd={handleAddAnnotation}
+                    onUpdate={handleUpdateAnnotation}
+                    onDelete={handleDeleteAnnotation}
+                    onSwitchTool={setTool}
+                  />
+                </div>
+              ))
+            )}
           </div>
         </div>
 
@@ -1427,6 +1938,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           }}
           onChangeStyle={(patch) => setStyle((s) => ({ ...s, ...patch }))}
           onOpenSignature={() => setShowSignatureModal(true)}
+          onOpenStamp={() => setShowStampModal(true)}
           onInsertImageStamp={handleInsertImageStamp}
           onDeleteSelected={() => selectedId && handleDeleteAnnotation(selectedId)}
         />
@@ -1440,6 +1952,60 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
               setShowSignatureModal(false);
               onNotify("Click anywhere on a page to place your signature.");
             }}
+          />
+        )}
+
+        {showStampModal && (
+          <StampModal
+            onClose={() => setShowStampModal(false)}
+            onApply={(dataUrl, label) => {
+              setPendingStampUrl(dataUrl);
+              setTool("imageStamp");
+              setShowStampModal(false);
+              onNotify(`Click anywhere on a page to place "${label}" stamp.`);
+            }}
+          />
+        )}
+
+        {showCompressModal && (
+          <CompressPdfModal
+            currentBytesLength={tab.bytes.length}
+            busy={compressBusy}
+            progressText={compressProgress}
+            onClose={() => setShowCompressModal(false)}
+            onCompress={handleCompressPdf}
+          />
+        )}
+
+        {showProtectModal && (
+          <ProtectPdfModal
+            busy={protectBusy}
+            onClose={() => setShowProtectModal(false)}
+            onProtect={handleProtectPdf}
+          />
+        )}
+
+        {showWatermarkModal && (
+          <WatermarkPageNumModal
+            watermark={watermark}
+            pageNumbers={pageNumbers}
+            onClose={() => setShowWatermarkModal(false)}
+            onApply={(wm, pn) => {
+              setWatermark(wm);
+              setPageNumbers(pn);
+              onMarkDirty(true);
+              setShowWatermarkModal(false);
+              onNotify("Updated watermark / page numbers (saved when you Save PDF).");
+            }}
+          />
+        )}
+
+        {showSplitModal && (
+          <SplitPdfModal
+            totalPages={pages.length}
+            busy={splitBusy}
+            onClose={() => setShowSplitModal(false)}
+            onSplit={handleSplitPdf}
           />
         )}
 

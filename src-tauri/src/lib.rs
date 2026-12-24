@@ -56,6 +56,30 @@ fn get_startup_files() -> Vec<String> {
 }
 
 #[tauri::command]
+fn list_supported_files_in_dir(dir: String) -> Result<Vec<String>, String> {
+    let supported = [
+        "pdf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "gif", "docx", "xlsx", "xls",
+        "csv",
+    ];
+    let mut files = Vec::new();
+    let entries = fs::read_dir(&dir).map_err(|e| format!("Failed to read folder '{}': {}", dir, e))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if supported.contains(&ext.to_lowercase().as_str()) {
+                    if let Some(s) = path.to_str() {
+                        files.push(s.to_string());
+                    }
+                }
+            }
+        }
+    }
+    files.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    Ok(files)
+}
+
+#[tauri::command]
 fn run_ocr_on_png(request: Request<'_>) -> Result<OcrPageResult, String> {
     match request.body() {
         InvokeBody::Raw(bytes) => run_windows_ocr(bytes),
@@ -230,6 +254,7 @@ pub fn run() {
             read_file_bytes,
             write_file_bytes,
             get_startup_files,
+            list_supported_files_in_dir,
             run_ocr_on_png
         ])
         .run(tauri::generate_context!())

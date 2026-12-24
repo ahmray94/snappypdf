@@ -183,6 +183,17 @@ export interface PdfOutlineNode {
   items: PdfOutlineNode[];
 }
 
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  release_name: string;
+  release_notes: string;
+  release_url: string;
+  installer_url: string | null;
+  installer_name: string | null;
+}
+
 export interface DocumentTab {
   id: string;
   title: string;

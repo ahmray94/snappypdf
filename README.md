@@ -20,6 +20,9 @@ A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, *
 - **Add & Edit Text:** Click anywhere to place styled text boxes (`T`) with an inline floating formatting bar, **Click-to-Edit Existing PDF Text (`E`)** (click any existing text line to edit in place or drag to whiteout), and **Redact (`R`)** for permanent blackout boxes
 - **Fillable PDF Forms:** Click directly into interactive AcroForm fields (text inputs, checkboxes, radio buttons, dropdowns), fill them out, and save editable or flattened PDFs
 - **Built-In Offline Windows OCR:** Native `Windows.Media.Ocr` integration (zero extra installer bloat!) to extract copyable text or create searchable PDFs from scanned PDFs, TIFF faxes, and images
+- **Two-Page Facing View:** Book / spread reading mode with optional standalone cover page
+- **Cryptographic Digital Certificate Signing (PFX / PKCS#7):** Sign PDFs with any `.pfx` / `.p12` certificate (or generate a self-signed 2048-bit RSA `.pfx` certificate right inside SnappyPDF), embed a real `adbe.pkcs7.detached` SHA-256 signature + optional visual seal, and verify signed PDFs automatically on open
+- **Built-In GitHub Auto-Updater:** Automatically checks GitHub Releases for newer versions and downloads/launches the Windows installer in one click
 - **Sign & Stamp:** Draw or type reusable signatures, one-click **Quick Stamps** (`APPROVED`, `PAID`, `CONFIDENTIAL`, `DRAFT`, `RECEIVED + Date`, custom stamps), and insert PNG/JPG image stamps
 - **Watermarks & Page Numbers:** Add diagonal/horizontal watermarks and automatic `Page X of Y` headers/footers across all pages (with cover-page skip)
 - **Compress & Password Protect:** One-click **Compress PDF** (Email / Balanced / High Quality presets) and **128-bit Password Protect** (with print/copy/edit permissions + unlock prompt when opening encrypted PDFs)

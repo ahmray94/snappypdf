@@ -1,18 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowDownCircle,
   FileOutput,
   FolderOpen,
   Layers,
   Moon,
   Plus,
   Printer,
+  RefreshCw,
   Save,
   Sun,
   X,
 } from "lucide-react";
-import { DocumentTab, RecentFile } from "./types/document";
+import { DocumentTab, RecentFile, UpdateCheckResult } from "./types/document";
 import { HomeScreen } from "./components/HomeScreen";
 import { BatchModal } from "./components/BatchModal";
+import { UpdateModal } from "./components/UpdateModal";
 import { EditorHandle, PdfEditor } from "./components/PdfEditor";
 import { TiffFaxEditor } from "./components/TiffFaxEditor";
 import { ImageEditor } from "./components/ImageEditor";
@@ -21,11 +24,15 @@ import { ExcelEditor } from "./components/ExcelEditor";
 import { createBlankPdfBytes } from "./utils/pdfExport";
 import { padSheetRows } from "./utils/xlsxIO";
 import {
+  checkGithubUpdate,
   clearRecentFiles,
   detectDocKind,
+  downloadAndInstallUpdate,
   getFileNameFromPath,
   getStartupFiles,
+  isTauriEnv,
   loadRecentFiles,
+  openExternalUrl,
   pickOpenFiles,
   readFileBytes,
   recordRecentFile,
@@ -45,6 +52,11 @@ export default function App() {
   });
   const [isDragging, setIsDragging] = useState(false);
   const [showBatchModal, setShowBatchModal] = useState(false);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const editorRefs = useRef<Map<string, EditorHandle | null>>(new Map());
@@ -131,6 +143,43 @@ export default function App() {
       unlisten?.();
     };
   }, [openPaths]);
+
+  const runUpdateCheck = useCallback(async (silent = false) => {
+    if (!isTauriEnv()) {
+      if (!silent) setUpdateError("Auto-updater runs inside the Windows SnappyPDF app.");
+      return;
+    }
+    setCheckingUpdate(true);
+    setUpdateError(null);
+    try {
+      const info = await checkGithubUpdate();
+      setUpdateInfo(info);
+    } catch (err) {
+      if (!silent) setUpdateError(String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  // Silent background check for GitHub Releases updates 2.5s after launch
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    const t = window.setTimeout(() => {
+      runUpdateCheck(true);
+    }, 2500);
+    return () => window.clearTimeout(t);
+  }, [runUpdateCheck]);
+
+  const handleInstallUpdate = async (installerUrl: string) => {
+    setInstallingUpdate(true);
+    setUpdateError(null);
+    try {
+      await downloadAndInstallUpdate(installerUrl);
+    } catch (err) {
+      setUpdateError(`Update download failed: ${String(err)}`);
+      setInstallingUpdate(false);
+    }
+  };
 
   const handleBrowseOpen = useCallback(async () => {
     const files = await pickOpenFiles(true, "all");
@@ -351,6 +400,27 @@ export default function App() {
           )}
 
           <div className="divider-v" />
+          {updateInfo?.has_update ? (
+            <button
+              className="icon-btn primary"
+              style={{ height: 28, fontSize: 11.5 }}
+              onClick={() => setShowUpdateModal(true)}
+              title={`Update available: ${updateInfo.latest_version}`}
+            >
+              <ArrowDownCircle size={14} /> Update {updateInfo.latest_version}
+            </button>
+          ) : (
+            <button
+              className="icon-btn"
+              onClick={() => {
+                setShowUpdateModal(true);
+                runUpdateCheck(false);
+              }}
+              title="Check for SnappyPDF Updates on GitHub"
+            >
+              <RefreshCw size={14} />
+            </button>
+          )}
           <button
             className="icon-btn"
             onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
@@ -459,6 +529,19 @@ export default function App() {
           onClose={() => setShowBatchModal(false)}
           onOpenCombinedPdf={openGeneratedPdfTab}
           onNotify={notify}
+        />
+      )}
+
+      {showUpdateModal && (
+        <UpdateModal
+          info={updateInfo}
+          checking={checkingUpdate}
+          installing={installingUpdate}
+          error={updateError}
+          onClose={() => setShowUpdateModal(false)}
+          onRecheck={() => runUpdateCheck(false)}
+          onInstall={handleInstallUpdate}
+          onOpenReleasePage={openExternalUrl}
         />
       )}
 

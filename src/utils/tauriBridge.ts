@@ -1,4 +1,4 @@
-import { DocKind, OcrPageResult, RecentFile } from "../types/document";
+import { DocKind, OcrPageResult, RecentFile, UpdateCheckResult } from "../types/document";
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -159,6 +159,33 @@ export async function listSupportedFilesInDir(dir: string): Promise<string[]> {
   if (!isTauriEnv()) return [];
   const { invoke } = await import("@tauri-apps/api/core");
   return await invoke<string[]>("list_supported_files_in_dir", { dir });
+}
+
+export async function checkGithubUpdate(): Promise<UpdateCheckResult> {
+  if (!isTauriEnv()) {
+    throw new Error("Auto-updater requires the SnappyPDF Windows desktop app.");
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<UpdateCheckResult>("check_github_update");
+}
+
+export async function downloadAndInstallUpdate(installerUrl: string): Promise<void> {
+  if (!isTauriEnv()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("download_and_install_update", { installerUrl });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriEnv()) {
+    try {
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(url);
+      return;
+    } catch {
+      // fallback
+    }
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
 }
 
 export async function getStartupFiles(): Promise<string[]> {

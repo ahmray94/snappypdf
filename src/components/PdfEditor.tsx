@@ -12,6 +12,7 @@ import {
   BookOpen,
   ChevronDown,
   ChevronUp,
+  Columns2,
   CopyPlus,
   Droplets,
   FilePlus2,
@@ -28,6 +29,8 @@ import {
   ScanText,
   Scissors,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
   Undo2,
   X,
@@ -51,6 +54,7 @@ import { AnnotationLayer } from "./AnnotationLayer";
 import { FloatingToolbar } from "./FloatingToolbar";
 import { SignatureModal } from "./SignatureModal";
 import { StampModal } from "./StampModal";
+import { DigitalSignModal } from "./DigitalSignModal";
 import { OcrModal } from "./OcrModal";
 import {
   CompressPdfModal,
@@ -62,6 +66,11 @@ import {
 import { PdfFormOverlay, PdfTextOverlay } from "./PdfInteractiveOverlays";
 import { buildEditedPdfBytes, compressCanvasesToPdfBytes } from "../utils/pdfExport";
 import { encryptPdfBytes } from "../utils/pdfSecurity";
+import {
+  SignatureVerifyResult,
+  signPdfWithPfx,
+  verifyPdfDigitalSignature,
+} from "../utils/pdfDigitalSign";
 import {
   canvasToPngBytes,
   pickFolder,
@@ -661,6 +670,11 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [showWatermarkModal, setShowWatermarkModal] = useState(false);
     const [showSplitModal, setShowSplitModal] = useState(false);
     const [splitBusy, setSplitBusy] = useState(false);
+    const [showDigitalSignModal, setShowDigitalSignModal] = useState(false);
+    const [digitalSignBusy, setDigitalSignBusy] = useState(false);
+    const [sigVerify, setSigVerify] = useState<SignatureVerifyResult | null>(null);
+    const [twoPageView, setTwoPageView] = useState(false);
+    const [coverPageAlone, setCoverPageAlone] = useState(true);
     const [watermark, setWatermark] = useState<WatermarkConfig>(DEFAULT_WATERMARK);
     const [pageNumbers, setPageNumbers] = useState<PageNumberConfig>(DEFAULT_PAGE_NUMBERS);
     const [pendingStampUrl, setPendingStampUrl] = useState<string | null>(null);
@@ -712,6 +726,14 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           setPages(specs);
           setActivePageId(specs[0]?.id || null);
 
+          // Check if PDF carries an embedded cryptographic PKCS#7 digital signature
+          try {
+            const verify = verifyPdfDigitalSignature(tab.bytes);
+            if (alive) setSigVerify(verify.hasSignature ? verify : null);
+          } catch {
+            if (alive) setSigVerify(null);
+          }
+
           // Load Bookmarks / Table of Contents if present
           try {
             const rawOutline = await proxy.getOutline();
@@ -761,8 +783,9 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       const targetId = activePageId || pages[0]?.id;
       const base = (targetId && pageBaseSizesRef.current.get(targetId)) || { w: 612, h: 792 };
       const availW = Math.max(320, vp.clientWidth - 72);
-      setScale(Math.max(0.4, Math.min(3, Number((availW / base.w).toFixed(2)))));
-    }, [activePageId, pages]);
+      const divisor = twoPageView && pages.length > 1 ? base.w * 2 + 24 : base.w;
+      setScale(Math.max(0.35, Math.min(3, Number((availW / divisor).toFixed(2)))));
+    }, [activePageId, pages, twoPageView]);
 
     const fitPage = useCallback(() => {
       const vp = viewportRef.current;
@@ -1083,6 +1106,43 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         onNotify(`Encryption failed: ${String(err)}`);
       } finally {
         setProtectBusy(false);
+      }
+    };
+
+    const handleDigitalSignPdf = async (
+      pfxBytes: Uint8Array,
+      password: string,
+      opts: { reason: string; location: string; addVisibleSeal: boolean; sealPageIndex: number }
+    ) => {
+      if (digitalSignBusy) return;
+      setDigitalSignBusy(true);
+      try {
+        const base = tab.title.replace(/\.pdf$/i, "");
+        const targetPath = await pickSaveFile(`${base}_signed.pdf`, ["pdf"], "Digitally Signed PDF");
+        if (!targetPath) {
+          setDigitalSignBusy(false);
+          return;
+        }
+        const editedBytes = await buildEditedPdfBytes(
+          sources,
+          pages,
+          annotations,
+          formValues,
+          true,
+          ocrLayersByPage,
+          watermark,
+          pageNumbers
+        );
+        const { signedBytes, signer } = await signPdfWithPfx(editedBytes, pfxBytes, password, opts);
+        await writeFileBytes(targetPath, signedBytes);
+        const savedName = targetPath.split(/[/\\]/).pop() || `${base}_signed.pdf`;
+        setShowDigitalSignModal(false);
+        onOpenNewPdfTab(savedName, signedBytes);
+        onNotify(`Cryptographically signed by ${signer.commonName} & saved as ${savedName}`);
+      } catch (err) {
+        onNotify(`Digital signing failed: ${String(err)}`);
+      } finally {
+        setDigitalSignBusy(false);
       }
     };
 
@@ -1587,6 +1647,15 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                   >
                     <Lock size={14} /> Password Protect PDF...
                   </button>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      setShowDigitalSignModal(true);
+                    }}
+                  >
+                    <ShieldCheck size={14} /> Digital Certificate Sign (PFX)...
+                  </button>
                   {pages.length > 1 && (
                     <button
                       className="tools-dropdown-item"
@@ -1602,6 +1671,18 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                 </div>
               )}
             </div>
+            {sigVerify && (
+              <>
+                <div className="divider-v" />
+                <span
+                  className={`sig-badge ${sigVerify.valid ? "valid" : "invalid"}`}
+                  title={sigVerify.message}
+                >
+                  {sigVerify.valid ? <ShieldCheck size={13} /> : <ShieldAlert size={13} />}
+                  {sigVerify.valid ? `Signed: ${sigVerify.signerName}` : "Signature Invalid"}
+                </span>
+              </>
+            )}
             {totalFormFields > 0 && (
               <>
                 <div className="divider-v" />
@@ -1644,6 +1725,23 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
               <ChevronDown size={15} />
             </button>
             <div className="divider-v" />
+            <button
+              className={`icon-btn ${twoPageView ? "active" : ""}`}
+              onClick={() => setTwoPageView((v) => !v)}
+              title="Two-Page Facing Book / Spread View"
+            >
+              <Columns2 size={15} />
+            </button>
+            {twoPageView && pages.length > 2 && (
+              <button
+                className={`icon-btn ${coverPageAlone ? "active" : ""}`}
+                style={{ fontSize: 11, padding: "0 6px" }}
+                onClick={() => setCoverPageAlone((c) => !c)}
+                title="Show Page 1 alone as book cover"
+              >
+                Cover
+              </button>
+            )}
             <button className="icon-btn" onClick={fitWidth} title="Fit Page Width">
               <Maximize2 size={14} />
             </button>
@@ -1889,6 +1987,59 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                   Unlock PDF
                 </button>
               </div>
+            ) : twoPageView && pages.length > 1 ? (
+              (() => {
+                // Build book spreads: optional Page 1 alone as cover, then pairs [2,3], [4,5]...
+                const spreads: Array<Array<{ spec: PageSpec; idx: number }>> = [];
+                let cursor = 0;
+                if (coverPageAlone) {
+                  spreads.push([{ spec: pages[0], idx: 0 }]);
+                  cursor = 1;
+                }
+                while (cursor < pages.length) {
+                  const row: Array<{ spec: PageSpec; idx: number }> = [{ spec: pages[cursor], idx: cursor }];
+                  if (cursor + 1 < pages.length) {
+                    row.push({ spec: pages[cursor + 1], idx: cursor + 1 });
+                  }
+                  spreads.push(row);
+                  cursor += 2;
+                }
+                return spreads.map((row, sIdx) => (
+                  <div key={`spread-${sIdx}`} className="pdf-spread-row">
+                    {row.map(({ spec, idx }) => (
+                      <div key={spec.id} onMouseEnter={() => setActivePageId(spec.id)}>
+                        <PdfPageCard
+                          spec={spec}
+                          index={idx}
+                          totalPages={pages.length}
+                          pdfProxy={proxies.get(spec.sourceId) || null}
+                          scale={scale}
+                          tool={tool}
+                          style={style}
+                          watermark={watermark}
+                          pageNumbers={pageNumbers}
+                          annotations={annotations.filter((a) => a.pageId === spec.id)}
+                          selectedId={selectedId}
+                          forceEditId={forceEditId}
+                          pendingStampUrl={pendingStampUrl}
+                          isSearchMatch={searchMatches.includes(spec.id)}
+                          ocrLines={ocrLayersByPage[spec.id]}
+                          formValues={formValues}
+                          onFormValueChange={handleFormValueChange}
+                          onReportFormCount={handleReportFormCount}
+                          onReportBaseSize={handleReportBaseSize}
+                          onClickEditSpan={handleClickEditSpan}
+                          onSelect={setSelectedId}
+                          onAdd={handleAddAnnotation}
+                          onUpdate={handleUpdateAnnotation}
+                          onDelete={handleDeleteAnnotation}
+                          onSwitchTool={setTool}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ));
+              })()
             ) : (
               pages.map((spec, idx) => (
                 <div key={spec.id} onMouseEnter={() => setActivePageId(spec.id)}>
@@ -2006,6 +2157,17 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             busy={splitBusy}
             onClose={() => setShowSplitModal(false)}
             onSplit={handleSplitPdf}
+          />
+        )}
+
+        {showDigitalSignModal && (
+          <DigitalSignModal
+            totalPages={pages.length}
+            currentPageIndex={activeIdx}
+            busy={digitalSignBusy}
+            onClose={() => setShowDigitalSignModal(false)}
+            onSign={handleDigitalSignPdf}
+            onNotify={onNotify}
           />
         )}
 

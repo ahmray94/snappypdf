@@ -111,6 +111,45 @@ export interface RecentFile {
   openedAt: number;
 }
 
+export interface OcrLineResult {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface OcrPageResult {
+  text: string;
+  lines: OcrLineResult[];
+  image_width: number;
+  image_height: number;
+}
+
+export interface PdfTextSpan {
+  text: string;
+  x: number; // 0..1 normalized
+  y: number; // 0..1 normalized
+  width: number; // 0..1 normalized
+  height: number; // 0..1 normalized
+  fontSize: number; // in PDF points
+}
+
+export interface PdfFormField {
+  id: string;
+  name: string;
+  fieldType: "text" | "checkbox" | "radio" | "select";
+  x: number; // 0..1
+  y: number; // 0..1
+  width: number; // 0..1
+  height: number; // 0..1
+  multiline?: boolean;
+  options?: Array<{ exportValue: string; displayValue: string }>;
+  buttonValue?: string;
+  defaultValue?: string | boolean;
+  fontSize?: number;
+}
+
 export interface DocumentTab {
   id: string;
   title: string;

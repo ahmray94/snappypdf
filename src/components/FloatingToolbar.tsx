@@ -45,7 +45,7 @@ const TOOL_HINTS: Partial<Record<ToolType, string>> = {
   pen: "Draw freely • Esc to finish",
   highlighter: "Drag to highlight • Esc to finish",
   text: "Click anywhere to type • Double-click existing text to edit",
-  whiteout: "Drag over existing PDF text to cover & type replacement",
+  whiteout: "Click any existing PDF text to edit in place — or drag to whiteout & replace",
   redact: "Drag to permanently blackout sensitive info",
   rect: "Drag to draw rectangle",
   ellipse: "Drag to draw circle / ellipse",

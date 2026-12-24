@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Bold, Italic, Minus, Plus, Trash2 } from "lucide-react";
 import {
   Annotation,
@@ -20,6 +20,7 @@ interface AnnotationLayerProps {
   style: ToolStyle;
   annotations: Annotation[];
   selectedId: string | null;
+  forceEditId?: string | null;
   pendingStampUrl: string | null;
   onSelect: (id: string | null) => void;
   onAdd: (ann: Annotation) => void;
@@ -71,6 +72,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   style,
   annotations,
   selectedId,
+  forceEditId,
   pendingStampUrl,
   onSelect,
   onAdd,
@@ -88,6 +90,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   } | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const justCreatedAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (forceEditId && annotations.some((a) => a.id === forceEditId)) {
+      justCreatedAtRef.current = Date.now();
+      setEditingTextId(forceEditId);
+    }
+  }, [forceEditId, annotations]);
   const [isErasingSwipe, setIsErasingSwipe] = useState(false);
   const [dragging, setDragging] = useState<{
     id: string;

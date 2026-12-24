@@ -1,4 +1,4 @@
-import { DocKind, RecentFile } from "../types/document";
+import { DocKind, OcrPageResult, RecentFile } from "../types/document";
 
 export function isTauriEnv(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -131,6 +131,20 @@ export async function pickSaveFile(
     return result || null;
   }
   return defaultName;
+}
+
+export async function runOcrOnPngBytes(pngBytes: Uint8Array): Promise<OcrPageResult> {
+  if (!isTauriEnv()) {
+    throw new Error("Built-in offline OCR requires the SnappyPDF Windows desktop app.");
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<OcrPageResult>("run_ocr_on_png", pngBytes);
+}
+
+export async function canvasToPngBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new Error("Failed to encode canvas as PNG");
+  return new Uint8Array(await blob.arrayBuffer());
 }
 
 export async function getStartupFiles(): Promise<string[]> {

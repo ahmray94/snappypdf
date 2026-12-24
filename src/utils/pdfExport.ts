@@ -7,7 +7,7 @@ import {
   PDFFont,
   PDFPage,
 } from "pdf-lib";
-import { Annotation, FontFamily, PageSpec, SheetData } from "../types/document";
+import { Annotation, FontFamily, OcrLineResult, PageSpec, SheetData } from "../types/document";
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace("#", "").trim();
@@ -292,17 +292,131 @@ export async function createBlankPdfBytes(): Promise<Uint8Array> {
   return await doc.save();
 }
 
+async function drawInvisibleOcrLayer(
+  pdfDoc: PDFDocument,
+  page: PDFPage,
+  ocrLines: OcrLineResult[],
+  fontCache: Map<string, PDFFont>
+) {
+  if (!ocrLines.length) return;
+  const font = await getEmbeddedFont(pdfDoc, fontCache, "Helvetica", false, false);
+  const { width, height } = page.getSize();
+
+  for (const line of ocrLines) {
+    const clean = sanitizeWinAnsi(line.text.trim());
+    if (!clean) continue;
+    const boxW = Math.max(8, line.width * width);
+    const boxH = Math.max(6, line.height * height);
+    let size = Math.max(6, Math.min(48, boxH * 0.85));
+    const measured = font.widthOfTextAtSize(clean, size);
+    if (measured > boxW * 1.15 && measured > 0) {
+      size = Math.max(5, size * (boxW / measured));
+    }
+    page.drawText(clean, {
+      x: line.x * width,
+      y: height - (line.y + line.height) * height + boxH * 0.12,
+      size,
+      font,
+      color: rgb(0, 0, 0),
+      opacity: 0, // Invisible searchable/selectable text layer!
+    });
+  }
+}
+
+function applyFormValuesToPdfDoc(
+  doc: PDFDocument,
+  formValues: Record<string, string | boolean>,
+  flatten: boolean
+) {
+  const entries = Object.entries(formValues);
+  if (entries.length === 0 && !flatten) return;
+  try {
+    const form = doc.getForm();
+    for (const [fieldName, val] of entries) {
+      try {
+        const field = form.getFieldMaybe(fieldName);
+        if (!field) continue;
+        const ctorName = field.constructor.name;
+        if (ctorName === "PDFTextField") {
+          form.getTextField(fieldName).setText(String(val ?? ""));
+        } else if (ctorName === "PDFCheckBox") {
+          const cb = form.getCheckBox(fieldName);
+          if (val === true || val === "true" || val === "Yes" || val === "On") cb.check();
+          else cb.uncheck();
+        } else if (ctorName === "PDFDropdown") {
+          const s = String(val ?? "");
+          if (s) form.getDropdown(fieldName).select(s);
+        } else if (ctorName === "PDFOptionList") {
+          const s = String(val ?? "");
+          if (s) form.getOptionList(fieldName).select(s);
+        } else if (ctorName === "PDFRadioGroup") {
+          const s = String(val ?? "");
+          if (s) form.getRadioGroup(fieldName).select(s);
+        }
+      } catch {
+        // Ignore individual field mismatches gracefully
+      }
+    }
+    if (flatten) {
+      form.flatten();
+    }
+  } catch {
+    // Document has no AcroForm
+  }
+}
+
 export async function buildEditedPdfBytes(
   sources: Map<string, Uint8Array>,
   pageSpecs: PageSpec[],
-  annotations: Annotation[]
+  annotations: Annotation[],
+  formValues: Record<string, string | boolean> = {},
+  flattenForms = false,
+  ocrLayersByPageId: Record<string, OcrLineResult[]> = {}
 ): Promise<Uint8Array> {
+  const fontCache = new Map<string, PDFFont>();
+  const mainBytes = sources.get("main");
+
+  // Fast path: if all pages come from "main" in original order and we want to keep editable AcroForms intact
+  const isUnmodifiedMainOrder =
+    mainBytes !== undefined &&
+    !flattenForms &&
+    pageSpecs.length > 0 &&
+    pageSpecs.every((s, idx) => s.sourceId === "main" && s.sourcePageIndex === idx);
+
+  if (isUnmodifiedMainOrder && mainBytes) {
+    const doc = await PDFDocument.load(mainBytes, { ignoreEncryption: true });
+    if (doc.getPageCount() === pageSpecs.length) {
+      applyFormValuesToPdfDoc(doc, formValues, false);
+      const pdfPages = doc.getPages();
+      for (let i = 0; i < pageSpecs.length; i++) {
+        const spec = pageSpecs[i];
+        const page = pdfPages[i];
+        if (spec.rotation % 360 !== 0) {
+          const existingAngle = page.getRotation().angle;
+          page.setRotation(degrees((existingAngle + spec.rotation) % 360));
+        }
+        const ocrLines = ocrLayersByPageId[spec.id];
+        if (ocrLines && ocrLines.length > 0) {
+          await drawInvisibleOcrLayer(doc, page, ocrLines, fontCache);
+        }
+        const pageAnns = annotations.filter((a) => a.pageId === spec.id);
+        if (pageAnns.length > 0) {
+          await drawAnnotationsOnPage(doc, page, pageAnns, fontCache);
+        }
+      }
+      return await doc.save();
+    }
+  }
+
   const outDoc = await PDFDocument.create();
   const loadedSources = new Map<string, PDFDocument>();
-  const fontCache = new Map<string, PDFFont>();
 
   for (const [id, bytes] of sources.entries()) {
     const loaded = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    if (id === "main" && (Object.keys(formValues).length > 0 || flattenForms)) {
+      // Flatten form values into page stream before copying across reordered/merged pages
+      applyFormValuesToPdfDoc(loaded, formValues, true);
+    }
     loadedSources.set(id, loaded);
   }
 
@@ -322,6 +436,11 @@ export async function buildEditedPdfBytes(
       page.setRotation(degrees((existingAngle + spec.rotation) % 360));
     }
 
+    const ocrLines = ocrLayersByPageId[spec.id];
+    if (ocrLines && ocrLines.length > 0) {
+      await drawInvisibleOcrLayer(outDoc, page, ocrLines, fontCache);
+    }
+
     const pageAnns = annotations.filter((a) => a.pageId === spec.id);
     if (pageAnns.length > 0) {
       await drawAnnotationsOnPage(outDoc, page, pageAnns, fontCache);
@@ -333,6 +452,65 @@ export async function buildEditedPdfBytes(
   }
 
   return await outDoc.save();
+}
+
+export async function canvasesWithOcrToSearchablePdfBytes(
+  items: Array<{ canvas: HTMLCanvasElement; ocrLines?: OcrLineResult[] }>
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const fontCache = new Map<string, PDFFont>();
+
+  for (const item of items) {
+    const dataUrl = item.canvas.toDataURL("image/png");
+    const { bytes } = dataUrlToBytes(dataUrl);
+    const img = await pdfDoc.embedPng(bytes);
+
+    const isLandscape = img.width > img.height;
+    const pageW = isLandscape ? 792 : 612;
+    const pageH = isLandscape ? 612 : 792;
+    const margin = 18;
+    const scale = Math.min((pageW - margin * 2) / img.width, (pageH - margin * 2) / img.height);
+    const drawW = img.width * scale;
+    const drawH = img.height * scale;
+    const offsetX = (pageW - drawW) / 2;
+    const offsetY = (pageH - drawH) / 2;
+
+    const page = pdfDoc.addPage([pageW, pageH]);
+    page.drawImage(img, {
+      x: offsetX,
+      y: offsetY,
+      width: drawW,
+      height: drawH,
+    });
+
+    if (item.ocrLines && item.ocrLines.length > 0) {
+      const font = await getEmbeddedFont(pdfDoc, fontCache, "Helvetica", false, false);
+      for (const line of item.ocrLines) {
+        const clean = sanitizeWinAnsi(line.text.trim());
+        if (!clean) continue;
+        const boxW = Math.max(8, line.width * drawW);
+        const boxH = Math.max(6, line.height * drawH);
+        let size = Math.max(6, Math.min(48, boxH * 0.85));
+        const measured = font.widthOfTextAtSize(clean, size);
+        if (measured > boxW * 1.15 && measured > 0) {
+          size = Math.max(5, size * (boxW / measured));
+        }
+        page.drawText(clean, {
+          x: offsetX + line.x * drawW,
+          y: offsetY + drawH - (line.y + line.height) * drawH + boxH * 0.12,
+          size,
+          font,
+          color: rgb(0, 0, 0),
+          opacity: 0,
+        });
+      }
+    }
+  }
+
+  if (pdfDoc.getPageCount() === 0) {
+    pdfDoc.addPage([612, 792]);
+  }
+  return await pdfDoc.save();
 }
 
 export async function imageCanvasToPdfBytes(canvas: HTMLCanvasElement): Promise<Uint8Array> {

@@ -1163,8 +1163,96 @@ textarea {
   font-size: 12px;
 }
 
+/* PDF Selectable Text, Click-to-Edit & Fillable Form Fields */
+.pdf-selectable-span {
+  color: transparent;
+  user-select: text;
+  -webkit-user-select: text;
+  white-space: pre;
+  cursor: text;
+  display: inline-block;
+  overflow: visible;
+}
+.pdf-selectable-span::selection {
+  background: rgba(37, 99, 235, 0.3);
+  color: transparent;
+}
+
+.pdf-editable-span {
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  border-radius: 3px;
+  border: 1px dashed transparent;
+  transition: background 0.1s, border-color 0.1s;
+}
+.pdf-editable-span:hover {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.65);
+}
+
+.pdf-form-input {
+  background: rgba(219, 234, 254, 0.42);
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  border-radius: 2px;
+  color: #111827;
+  padding: 1px 4px;
+  outline: none;
+  user-select: text;
+  font-family: Helvetica, Arial, sans-serif;
+  transition: background 0.12s, border-color 0.12s;
+}
+.pdf-form-input:hover {
+  background: rgba(219, 234, 254, 0.65);
+}
+.pdf-form-input:focus {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18);
+}
+
+.pdf-form-check-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(219, 234, 254, 0.35);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.pdf-form-check-wrap:hover {
+  background: rgba(219, 234, 254, 0.65);
+}
+
+.thumb-card.multi-selected {
+  border-color: #2563eb;
+  background: rgba(37, 99, 235, 0.1);
+}
+
+.batch-bar {
+  padding: 6px 8px;
+  background: rgba(37, 99, 235, 0.09);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #2563eb;
+}
+
 /* Clean native printing */
 @media print {
+  .pdf-text-layer {
+    display: none !important;
+  }
+  .pdf-form-input {
+    background: transparent !important;
+    border-color: transparent !important;
+  }
+  .pdf-form-check-wrap {
+    background: transparent !important;
+  }
   .topbar,
   .editor-subbar,
   .fax-tools-bar,

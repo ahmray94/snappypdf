@@ -13,19 +13,28 @@ import {
   FlipVertical2,
   Redo2,
   RotateCw,
+  ScanText,
   SlidersHorizontal,
   Undo2,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { Annotation, DocumentTab, ToolStyle, ToolType } from "../types/document";
+import { Annotation, DocumentTab, OcrLineResult, ToolStyle, ToolType } from "../types/document";
 import { AnnotationLayer } from "./AnnotationLayer";
 import { FloatingToolbar } from "./FloatingToolbar";
 import { SignatureModal } from "./SignatureModal";
+import { OcrModal } from "./OcrModal";
 import { EditorHandle } from "./PdfEditor";
-import { imageCanvasToPdfBytes } from "../utils/pdfExport";
-import { getExtension, pickOpenFiles, pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
+import { canvasesWithOcrToSearchablePdfBytes, imageCanvasToPdfBytes } from "../utils/pdfExport";
+import {
+  canvasToPngBytes,
+  getExtension,
+  pickOpenFiles,
+  pickSaveFile,
+  runOcrOnPngBytes,
+  writeFileBytes,
+} from "../utils/tauriBridge";
 
 interface ImageEditorProps {
   tab: DocumentTab;
@@ -71,8 +80,25 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [showSignatureModal, setShowSignatureModal] = useState(false);
     const [pendingStampUrl, setPendingStampUrl] = useState<string | null>(null);
+    const [ocrBusy, setOcrBusy] = useState(false);
+    const [ocrLines, setOcrLines] = useState<OcrLineResult[]>([]);
+    const [ocrModalText, setOcrModalText] = useState<string | null>(null);
 
     const baseCanvasRef = useRef<HTMLCanvasElement>(null);
+    const viewportRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const onWheel = (e: WheelEvent) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.12 : -0.12;
+        setScale((s) => Math.max(0.15, Math.min(4, Number((s + delta).toFixed(2)))));
+      };
+      vp.addEventListener("wheel", onWheel, { passive: false });
+      return () => vp.removeEventListener("wheel", onWheel);
+    }, []);
 
     // Load image bytes
     useEffect(() => {
@@ -321,14 +347,33 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
     const handleExportPdf = useCallback(async () => {
       try {
         const canvas = await renderFlattenedCanvas();
-        const pdfBytes = await imageCanvasToPdfBytes(canvas);
+        const pdfBytes =
+          ocrLines.length > 0
+            ? await canvasesWithOcrToSearchablePdfBytes([{ canvas, ocrLines }])
+            : await imageCanvasToPdfBytes(canvas);
         const base = tab.title.replace(/\.[^.]+$/, "");
         onOpenNewPdfTab(`${base}.pdf`, pdfBytes);
-        onNotify("Converted image to PDF in a new tab!");
+        onNotify(ocrLines.length > 0 ? "Converted image to searchable PDF!" : "Converted image to PDF in a new tab!");
       } catch (err) {
         onNotify(`PDF export failed: ${String(err)}`);
       }
-    }, [renderFlattenedCanvas, tab.title, onOpenNewPdfTab, onNotify]);
+    }, [renderFlattenedCanvas, ocrLines, tab.title, onOpenNewPdfTab, onNotify]);
+
+    const runOcr = async () => {
+      if (ocrBusy) return;
+      setOcrBusy(true);
+      try {
+        const canvas = await renderFlattenedCanvas();
+        const pngBytes = await canvasToPngBytes(canvas);
+        const res = await runOcrOnPngBytes(pngBytes);
+        setOcrLines(res.lines);
+        setOcrModalText(res.text);
+      } catch (err) {
+        onNotify(`OCR failed: ${String(err)}`);
+      } finally {
+        setOcrBusy(false);
+      }
+    };
 
     useImperativeHandle(
       ref,
@@ -454,6 +499,14 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
             >
               <SlidersHorizontal size={15} /> Adjust
             </button>
+            <button
+              className={`icon-btn ${ocrBusy ? "active" : ""}`}
+              disabled={ocrBusy}
+              onClick={runOcr}
+              title="Extract text from image using offline Windows OCR"
+            >
+              <ScanText size={15} /> {ocrBusy ? "OCR..." : "OCR"}
+            </button>
           </div>
 
           <div className="subbar-group">
@@ -534,7 +587,7 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
           </div>
         )}
 
-        <div className="pdf-viewport" style={{ justifyContent: "center" }}>
+        <div ref={viewportRef} className="pdf-viewport" style={{ justifyContent: "center" }}>
           <div
             className="pdf-page-frame"
             style={{ width: dispW, height: dispH, position: "relative" }}
@@ -640,6 +693,20 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
               setTool("signature");
               setShowSignatureModal(false);
               onNotify("Click on the image to place your signature.");
+            }}
+          />
+        )}
+
+        {ocrModalText !== null && (
+          <OcrModal
+            title="Image OCR Results"
+            text={ocrModalText}
+            lineCount={ocrLines.length}
+            pageCount={1}
+            onClose={() => setOcrModalText(null)}
+            onExportSearchablePdf={() => {
+              setOcrModalText(null);
+              handleExportPdf();
             }}
           />
         )}

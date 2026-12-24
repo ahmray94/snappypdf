@@ -15,11 +15,13 @@ A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, *
 - Native Windows file dialogs, file associations, and printing (`Ctrl+P`)
 
 ### PDF Viewer & Editor
-- Crisp high-DPI rendering, zoom controls, and full-text search (`Ctrl+F`)
-- **Draw & Annotate:** Freehand Pen (`P`), Highlighter (`M`), Rectangle, Ellipse, Arrow, Line, and Eraser (`X`)
-- **Add & Edit Text:** Click anywhere to place styled text boxes (`T`), **Whiteout + Replace (`E`)** to cover and replace existing PDF text in one step, and **Redact (`R`)** for permanent blackout boxes
+- Crisp high-DPI rendering, `Ctrl+Scroll` smooth zoom, Fit Width / Fit Page, native **text selection & copy (`Ctrl+C`)**, and full-text search (`Ctrl+F`)
+- **Draw & Annotate:** Freehand Pen (`P`) with bezier curve smoothing, Highlighter (`M`), Rectangle, Ellipse, Arrow, Line, and swipe-to-erase (`X`) with high-contrast dark-outlined cursors
+- **Add & Edit Text:** Click anywhere to place styled text boxes (`T`) with an inline floating formatting bar, **Click-to-Edit Existing PDF Text (`E`)** (click any existing text line to edit in place or drag to whiteout), and **Redact (`R`)** for permanent blackout boxes
+- **Fillable PDF Forms:** Click directly into interactive AcroForm fields (text inputs, checkboxes, radio buttons, dropdowns), fill them out, and save editable or flattened PDFs
+- **Built-In Offline Windows OCR:** Native `Windows.Media.Ocr` integration (zero extra installer bloat!) to extract copyable text or create searchable PDFs from scanned PDFs, TIFF faxes, and images
 - **Sign & Stamp:** Draw or type reusable signatures and insert PNG/JPG image stamps
-- **Page Organizer (`Ctrl+B`):** Drag-to-reorder thumbnails, rotate pages, duplicate, delete, insert blank pages, **Merge PDFs**, and **Extract Page** to a new tab
+- **Page Organizer (`Ctrl+B`):** Drag-to-reorder thumbnails, `Ctrl+Click` / `Shift+Click` multi-page selection for batch rotate/extract/delete, rotate single or all pages 90°, duplicate, delete, insert blank pages, **Merge PDFs**, and **Extract Pages**
 - Full Undo/Redo (`Ctrl+Z` / `Ctrl+Y`) and genuine `.pdf` saving via `pdf-lib`
 
 ### Multi-Page TIFF & Fax Viewer / Editor (IrfanView-Style)

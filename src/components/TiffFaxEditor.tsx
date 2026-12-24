@@ -18,10 +18,13 @@ import {
   FilePlus2,
   FlipHorizontal2,
   FlipVertical2,
+  Maximize2,
   PanelLeft,
   Redo2,
   RotateCcw,
   RotateCw,
+  ScanText,
+  Scissors,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -30,10 +33,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { Annotation, DocumentTab, ToolStyle, ToolType } from "../types/document";
+import { Annotation, DocumentTab, OcrLineResult, ToolStyle, ToolType } from "../types/document";
 import { AnnotationLayer } from "./AnnotationLayer";
 import { FloatingToolbar } from "./FloatingToolbar";
 import { SignatureModal } from "./SignatureModal";
+import { OcrModal } from "./OcrModal";
 import { EditorHandle } from "./PdfEditor";
 import {
   DEFAULT_FAX_SETTINGS,
@@ -46,7 +50,15 @@ import {
   imageBytesToTiffPage,
   renderFaxPageToCanvas,
 } from "../utils/tiffIO";
-import { getExtension, pickOpenFiles, pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
+import { canvasesWithOcrToSearchablePdfBytes } from "../utils/pdfExport";
+import {
+  canvasToPngBytes,
+  getExtension,
+  pickOpenFiles,
+  pickSaveFile,
+  runOcrOnPngBytes,
+  writeFileBytes,
+} from "../utils/tauriBridge";
 
 interface TiffPageEntry {
   id: string;
@@ -353,9 +365,20 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
   ({ tab, onMarkDirty, onUpdateTabMeta, onOpenNewPdfTab, onNotify }, ref) => {
     const [pages, setPages] = useState<TiffPageEntry[]>([]);
     const [activePageId, setActivePageId] = useState<string | null>(null);
+    const [selectedPageIds, setSelectedPageIds] = useState<Set<string>>(new Set());
+    const lastClickedIdxRef = useRef<number | null>(null);
     const [annotations, setAnnotations] = useState<Annotation[]>([]);
     const [undoStack, setUndoStack] = useState<Array<{ pages: TiffPageEntry[]; annotations: Annotation[] }>>([]);
     const [redoStack, setRedoStack] = useState<Array<{ pages: TiffPageEntry[]; annotations: Annotation[] }>>([]);
+
+    const [ocrLinesByPage, setOcrLinesByPage] = useState<Record<string, OcrLineResult[]>>({});
+    const [ocrBusy, setOcrBusy] = useState(false);
+    const [ocrModalData, setOcrModalData] = useState<{
+      title: string;
+      text: string;
+      lineCount: number;
+      pageCount: number;
+    } | null>(null);
 
     const [scale, setScale] = useState(1);
     const [tool, setTool] = useState<ToolType>("select");
@@ -369,6 +392,21 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
     const [cropPageId, setCropPageId] = useState<string | null>(null);
     const [cropRect, setCropRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
     const dragIndexRef = useRef<number | null>(null);
+    const viewportRef = useRef<HTMLDivElement>(null);
+
+    // Ctrl + Mouse Wheel smooth zoom
+    useEffect(() => {
+      const vp = viewportRef.current;
+      if (!vp) return;
+      const onWheel = (e: WheelEvent) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.12 : -0.12;
+        setScale((v) => Math.max(0.3, Math.min(3.5, Number((v + delta).toFixed(2)))));
+      };
+      vp.addEventListener("wheel", onWheel, { passive: false });
+      return () => vp.removeEventListener("wheel", onWheel);
+    }, []);
 
     // Decode TIFF / Fax pages on mount
     useEffect(() => {
@@ -631,18 +669,142 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
 
     const handleExportPdf = useCallback(async () => {
       try {
-        const canvases: HTMLCanvasElement[] = [];
+        const items: Array<{ canvas: HTMLCanvasElement; ocrLines?: OcrLineResult[] }> = [];
         for (const p of pages) {
-          canvases.push(await renderFullPageCanvas(p));
+          items.push({
+            canvas: await renderFullPageCanvas(p),
+            ocrLines: ocrLinesByPage[p.id],
+          });
         }
-        const pdfBytes = await canvasesToMultiPagePdfBytes(canvases);
+        const hasAnyOcr = items.some((it) => it.ocrLines && it.ocrLines.length > 0);
+        const pdfBytes = hasAnyOcr
+          ? await canvasesWithOcrToSearchablePdfBytes(items)
+          : await canvasesToMultiPagePdfBytes(items.map((it) => it.canvas));
         const base = tab.title.replace(/\.[^.]+$/, "");
         onOpenNewPdfTab(`${base}.pdf`, pdfBytes);
-        onNotify(`Converted ${pages.length}-page TIFF/Fax to PDF in a new tab!`);
+        onNotify(
+          hasAnyOcr
+            ? `Converted ${pages.length}-page TIFF/Fax to searchable PDF!`
+            : `Converted ${pages.length}-page TIFF/Fax to PDF in a new tab!`
+        );
       } catch (err) {
         onNotify(`PDF conversion failed: ${String(err)}`);
       }
-    }, [pages, renderFullPageCanvas, tab.title, onOpenNewPdfTab, onNotify]);
+    }, [pages, renderFullPageCanvas, ocrLinesByPage, tab.title, onOpenNewPdfTab, onNotify]);
+
+    const runOcr = async (allPages = false) => {
+      if (ocrBusy || pages.length === 0) return;
+      setOcrBusy(true);
+      try {
+        const targets = allPages ? pages : [activeEntry || pages[0]];
+        const nextLines: Record<string, OcrLineResult[]> = { ...ocrLinesByPage };
+        const texts: string[] = [];
+        let totalLines = 0;
+
+        for (const entry of targets) {
+          const canvas = await renderFullPageCanvas(entry);
+          const pngBytes = await canvasToPngBytes(canvas);
+          const res = await runOcrOnPngBytes(pngBytes);
+          nextLines[entry.id] = res.lines;
+          totalLines += res.lines.length;
+          if (targets.length > 1) {
+            const num = pages.findIndex((p) => p.id === entry.id) + 1;
+            texts.push(`--- Page ${num} ---\n${res.text}`);
+          } else {
+            texts.push(res.text);
+          }
+        }
+
+        setOcrLinesByPage(nextLines);
+        setOcrModalData({
+          title: allPages ? `Fax OCR — All ${targets.length} Pages` : "Fax OCR — Current Page",
+          text: texts.join("\n\n").trim(),
+          lineCount: totalLines,
+          pageCount: targets.length,
+        });
+      } catch (err) {
+        onNotify(`OCR failed: ${String(err)}`);
+      } finally {
+        setOcrBusy(false);
+      }
+    };
+
+    const rotateSelectedPages = (delta: number) => {
+      if (selectedPageIds.size === 0) return;
+      pushHistory();
+      setPages((prev) =>
+        prev.map((p) =>
+          selectedPageIds.has(p.id)
+            ? { ...p, settings: { ...p.settings, rotation: (p.settings.rotation + delta + 360) % 360 } }
+            : p
+        )
+      );
+      onNotify(`Rotated ${selectedPageIds.size} selected page(s).`);
+    };
+
+    const deleteSelectedPages = () => {
+      if (selectedPageIds.size === 0) return;
+      if (pages.length - selectedPageIds.size < 1) {
+        onNotify("A TIFF document must keep at least one page.");
+        return;
+      }
+      pushHistory();
+      setPages((prev) => prev.filter((p) => !selectedPageIds.has(p.id)));
+      setAnnotations((prev) => prev.filter((a) => !selectedPageIds.has(a.pageId)));
+      setSelectedPageIds(new Set());
+    };
+
+    const extractSelectedToPdf = async () => {
+      const targets =
+        selectedPageIds.size > 0
+          ? pages.filter((p) => selectedPageIds.has(p.id))
+          : activeEntry
+          ? [activeEntry]
+          : [];
+      if (targets.length === 0) return;
+      const items: Array<{ canvas: HTMLCanvasElement; ocrLines?: OcrLineResult[] }> = [];
+      for (const p of targets) {
+        items.push({ canvas: await renderFullPageCanvas(p), ocrLines: ocrLinesByPage[p.id] });
+      }
+      const bytes = await canvasesWithOcrToSearchablePdfBytes(items);
+      const base = tab.title.replace(/\.[^.]+$/, "");
+      onOpenNewPdfTab(`${base}_${targets.length}_pages.pdf`, bytes);
+      onNotify(`Extracted ${targets.length} page(s) to a new PDF tab.`);
+    };
+
+    const fitWidth = () => {
+      const vp = viewportRef.current;
+      if (!vp || !activeEntry) return;
+      const eff = getEffectivePageDims(activeEntry.source, activeEntry.settings);
+      const fitBase = Math.min(1, 780 / Math.max(eff.width, 1));
+      const baseW = Math.max(40, eff.width * fitBase);
+      const availW = Math.max(320, vp.clientWidth - 72);
+      setScale(Math.max(0.3, Math.min(3, Number((availW / baseW).toFixed(2)))));
+    };
+
+    const handleThumbClick = (e: React.MouseEvent, entry: TiffPageEntry, idx: number) => {
+      if (e.ctrlKey || e.metaKey) {
+        setSelectedPageIds((prev) => {
+          const next = new Set(prev);
+          if (next.has(entry.id)) next.delete(entry.id);
+          else next.add(entry.id);
+          return next;
+        });
+        lastClickedIdxRef.current = idx;
+      } else if (e.shiftKey && lastClickedIdxRef.current !== null) {
+        const start = Math.min(lastClickedIdxRef.current, idx);
+        const end = Math.max(lastClickedIdxRef.current, idx);
+        const next = new Set(selectedPageIds);
+        for (let i = start; i <= end; i++) {
+          if (pages[i]) next.add(pages[i].id);
+        }
+        setSelectedPageIds(next);
+      } else {
+        setSelectedPageIds(new Set());
+        lastClickedIdxRef.current = idx;
+        scrollToPage(entry.id);
+      }
+    };
 
     useImperativeHandle(
       ref,
@@ -819,6 +981,25 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
             >
               <SlidersHorizontal size={15} /> Fax Tools
             </button>
+            <button
+              className={`icon-btn ${ocrBusy ? "active" : ""}`}
+              disabled={ocrBusy}
+              onClick={() => runOcr(false)}
+              title="Run offline Windows OCR on current fax page"
+            >
+              <ScanText size={15} /> {ocrBusy ? "OCR..." : "OCR"}
+            </button>
+            {pages.length > 1 && (
+              <button
+                className="icon-btn"
+                disabled={ocrBusy}
+                style={{ fontSize: 11.5 }}
+                onClick={() => runOcr(true)}
+                title="Run offline Windows OCR on all fax pages"
+              >
+                OCR All
+              </button>
+            )}
           </div>
 
           <div className="subbar-group">
@@ -862,7 +1043,10 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
               <ChevronDown size={15} />
             </button>
             <div className="divider-v" />
-            <button className="icon-btn" onClick={() => setScale((v) => Math.max(0.3, Number((v - 0.15).toFixed(2))))}>
+            <button className="icon-btn" onClick={fitWidth} title="Fit Page Width">
+              <Maximize2 size={14} />
+            </button>
+            <button className="icon-btn" onClick={() => setScale((v) => Math.max(0.3, Number((v - 0.15).toFixed(2))))} title="Zoom Out (or Ctrl+Scroll)">
               <ZoomOut size={15} />
             </button>
             <button className="icon-btn" style={{ minWidth: 46, fontSize: 12 }} onClick={() => setScale(1)}>
@@ -976,64 +1160,86 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
             <aside className="pdf-sidebar">
               <div className="pdf-sidebar-header">
                 <span>TIFF / Fax Pages</span>
-                <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>Drag to reorder</span>
+                <span style={{ fontWeight: 400, color: "var(--text-muted)", fontSize: 11 }}>Ctrl+Click multi</span>
               </div>
               <div className="pdf-sidebar-actions">
                 <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={appendPagesFromFile}>
                   <FilePlus2 size={13} /> Add TIFF / Image
                 </button>
               </div>
+              {selectedPageIds.size > 0 && (
+                <div className="batch-bar">
+                  <span>{selectedPageIds.size} selected</span>
+                  <div style={{ display: "flex", gap: 2 }}>
+                    <button className="mini-icon-btn" title="Rotate selected 90°" onClick={() => rotateSelectedPages(90)}>
+                      <RotateCw size={12} />
+                    </button>
+                    <button className="mini-icon-btn" title="Extract selected to PDF" onClick={extractSelectedToPdf}>
+                      <Scissors size={12} />
+                    </button>
+                    <button className="mini-icon-btn danger" title="Delete selected pages" onClick={deleteSelectedPages}>
+                      <Trash2 size={12} />
+                    </button>
+                    <button className="mini-icon-btn" title="Clear selection" onClick={() => setSelectedPageIds(new Set())}>
+                      <X size={12} />
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="pdf-thumbs-list">
-                {pages.map((entry, idx) => (
-                  <div
-                    key={entry.id}
-                    draggable
-                    onDragStart={() => {
-                      dragIndexRef.current = idx;
-                    }}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={() => {
-                      const from = dragIndexRef.current;
-                      if (from === null || from === idx) return;
-                      pushHistory();
-                      setPages((prev) => {
-                        const next = [...prev];
-                        const [moved] = next.splice(from, 1);
-                        next.splice(idx, 0, moved);
-                        return next;
-                      });
-                      dragIndexRef.current = null;
-                    }}
-                    className={`thumb-card ${entry.id === activePageId ? "active" : ""}`}
-                    onClick={() => scrollToPage(entry.id)}
-                  >
-                    <div className="thumb-canvas-wrap">
-                      <TiffThumb entry={entry} />
-                    </div>
-                    <div className="thumb-footer">
-                      <span style={{ fontWeight: 600 }}>{idx + 1}</span>
-                      <div className="thumb-mini-actions" onClick={(e) => e.stopPropagation()}>
-                        <button className="mini-icon-btn" title="Rotate Left" onClick={() => rotatePage(entry.id, -90)}>
-                          <RotateCcw size={12} />
-                        </button>
-                        <button className="mini-icon-btn" title="Rotate Right" onClick={() => rotatePage(entry.id, 90)}>
-                          <RotateCw size={12} />
-                        </button>
-                        <button className="mini-icon-btn" title="Duplicate Page" onClick={() => duplicatePage(entry.id)}>
-                          <CopyPlus size={12} />
-                        </button>
-                        <button className="mini-icon-btn danger" title="Delete Page" onClick={() => deletePage(entry.id)}>
-                          <Trash2 size={12} />
-                        </button>
+                {pages.map((entry, idx) => {
+                  const isMulti = selectedPageIds.has(entry.id);
+                  return (
+                    <div
+                      key={entry.id}
+                      draggable
+                      onDragStart={() => {
+                        dragIndexRef.current = idx;
+                      }}
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={() => {
+                        const from = dragIndexRef.current;
+                        if (from === null || from === idx) return;
+                        pushHistory();
+                        setPages((prev) => {
+                          const next = [...prev];
+                          const [moved] = next.splice(from, 1);
+                          next.splice(idx, 0, moved);
+                          return next;
+                        });
+                        dragIndexRef.current = null;
+                      }}
+                      className={`thumb-card ${isMulti ? "multi-selected" : entry.id === activePageId ? "active" : ""}`}
+                      onClick={(e) => handleThumbClick(e, entry, idx)}
+                    >
+                      <div className="thumb-canvas-wrap">
+                        <TiffThumb entry={entry} />
+                      </div>
+                      <div className="thumb-footer">
+                        <span style={{ fontWeight: 600 }}>{idx + 1}</span>
+                        <div className="thumb-mini-actions" onClick={(e) => e.stopPropagation()}>
+                          <button className="mini-icon-btn" title="Rotate Left" onClick={() => rotatePage(entry.id, -90)}>
+                            <RotateCcw size={12} />
+                          </button>
+                          <button className="mini-icon-btn" title="Rotate Right" onClick={() => rotatePage(entry.id, 90)}>
+                            <RotateCw size={12} />
+                          </button>
+                          <button className="mini-icon-btn" title="Duplicate Page" onClick={() => duplicatePage(entry.id)}>
+                            <CopyPlus size={12} />
+                          </button>
+                          <button className="mini-icon-btn danger" title="Delete Page" onClick={() => deletePage(entry.id)}>
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </aside>
           )}
 
-          <div className="pdf-viewport">
+          <div ref={viewportRef} className="pdf-viewport">
             {pages.map((entry, idx) => (
               <div key={entry.id} onMouseEnter={() => setActivePageId(entry.id)}>
                 <TiffPageCard
@@ -1102,6 +1308,20 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
               setTool("signature");
               setShowSignatureModal(false);
               onNotify("Click anywhere on a page to stamp your signature.");
+            }}
+          />
+        )}
+
+        {ocrModalData && (
+          <OcrModal
+            title={ocrModalData.title}
+            text={ocrModalData.text}
+            lineCount={ocrModalData.lineCount}
+            pageCount={ocrModalData.pageCount}
+            onClose={() => setOcrModalData(null)}
+            onExportSearchablePdf={() => {
+              setOcrModalData(null);
+              handleExportPdf();
             }}
           />
         )}

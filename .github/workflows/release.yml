@@ -33,13 +33,26 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build Tauri Windows installers
+      - name: Build Tauri Windows installers & publish release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v__VERSION__
           releaseName: "SnappyPDF v__VERSION__"
-          releaseBody: "Download the Windows `.exe` setup installer or `.msi` installer below."
-          releaseDraft: true
+          releaseBody: |
+            ### Downloads
+            - **Setup Installer (`*-setup.exe`)** *(Recommended)* — Quick Windows installer, no admin rights required.
+            - **MSI Installer (`*.msi`)** — Standard Windows MSI installer.
+            - **Portable (`snappypdf.exe`)** — Single self-contained executable, run from anywhere or a USB drive.
+          releaseDraft: false
           prerelease: false
+
+      - name: Attach portable snappypdf.exe to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release upload $tag "src-tauri/target/release/snappypdf.exe" --clobber

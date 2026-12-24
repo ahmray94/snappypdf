@@ -3,7 +3,7 @@ name: Build & Release Windows Installers
 on:
   push:
     tags:
-      - "v*"
+      - "*"
   workflow_dispatch:
 
 permissions:
@@ -31,15 +31,15 @@ jobs:
           workspaces: "./src-tauri -> target"
 
       - name: Install frontend dependencies
-        run: npm ci
+        run: npm install
 
       - name: Build Tauri Windows installers & publish release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v__VERSION__
-          releaseName: "SnappyPDF v__VERSION__"
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__' }}
+          releaseName: "SnappyPDF ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__' }}"
           releaseBody: |
             ### Downloads
             - **Setup Installer (`*-setup.exe`)** *(Recommended)* — Quick Windows installer, no admin rights required.
@@ -49,10 +49,10 @@ jobs:
           prerelease: false
 
       - name: Attach portable snappypdf.exe to release
-        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $pkg = Get-Content package.json | ConvertFrom-Json
+          $tag = if ($env:GITHUB_REF -like "refs/tags/*") { $env:GITHUB_REF_NAME } else { "v$($pkg.version)" }
           gh release upload $tag "src-tauri/target/release/snappypdf.exe" --clobber

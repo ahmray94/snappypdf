@@ -8,6 +8,8 @@ import React, {
 } from "react";
 import {
   Check,
+  CheckSquare,
+  Clock,
   Crop,
   FlipHorizontal2,
   FlipVertical2,
@@ -15,16 +17,23 @@ import {
   RotateCw,
   ScanText,
   SlidersHorizontal,
+  SquareX,
+  Stamp,
   Undo2,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { Annotation, DocumentTab, OcrLineResult, ToolStyle, ToolType } from "../types/document";
+import { Annotation, DocumentTab, OcrLineResult, StampPlacementMeta, ToolStyle, ToolType } from "../types/document";
 import { AnnotationLayer } from "./AnnotationLayer";
 import { FloatingToolbar } from "./FloatingToolbar";
 import { SignatureModal } from "./SignatureModal";
-import { StampModal } from "./StampModal";
+import {
+  StampModal,
+  createCheckBoxStampMeta,
+  createInProgressStampMeta,
+  createXBoxStampMeta,
+} from "./StampModal";
 import { OcrModal } from "./OcrModal";
 import { EditorHandle } from "./PdfEditor";
 import { canvasesWithOcrToSearchablePdfBytes, imageCanvasToPdfBytes } from "../utils/pdfExport";
@@ -82,12 +91,43 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
     const [showSignatureModal, setShowSignatureModal] = useState(false);
     const [showStampModal, setShowStampModal] = useState(false);
     const [pendingStampUrl, setPendingStampUrl] = useState<string | null>(null);
+    const [pendingStampMeta, setPendingStampMeta] = useState<StampPlacementMeta | null>(null);
+
+    const activateQuickStamp = (meta: StampPlacementMeta) => {
+      if (tool === "imageStamp" && pendingStampMeta?.label === meta.label) {
+        setTool("select");
+        setPendingStampMeta(null);
+        return;
+      }
+      setPendingStampMeta(meta);
+      setPendingStampUrl(meta.dataUrl);
+      setTool("imageStamp");
+      onNotify(
+        meta.keepToolActive
+          ? `Click items to stamp ${meta.label} (press Esc when done).`
+          : `Click on the image to place "${meta.label}" stamp.`
+      );
+    };
     const [ocrBusy, setOcrBusy] = useState(false);
     const [ocrLines, setOcrLines] = useState<OcrLineResult[]>([]);
     const [ocrModalText, setOcrModalText] = useState<string | null>(null);
 
     const baseCanvasRef = useRef<HTMLCanvasElement>(null);
     const viewportRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape") {
+          setTool("select");
+          setPendingStampMeta(null);
+          setSelectedId(null);
+          setCropMode(false);
+          setCropRect(null);
+        }
+      };
+      window.addEventListener("keydown", onKey);
+      return () => window.removeEventListener("keydown", onKey);
+    }, []);
 
     useEffect(() => {
       const vp = viewportRef.current;
@@ -438,6 +478,38 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
             </button>
             <div className="divider-v" />
             <button
+              className={`icon-btn ${tool === "imageStamp" && pendingStampMeta?.label === "Checkmark Box [✓]" ? "active" : ""}`}
+              onClick={() => activateQuickStamp(createCheckBoxStampMeta())}
+              title="Stamp Checkmark Box [✓] — click items on list (Esc to finish)"
+              style={{ color: "#15803d" }}
+            >
+              <CheckSquare size={15} />
+            </button>
+            <button
+              className={`icon-btn ${tool === "imageStamp" && pendingStampMeta?.label === "X Box [✗]" ? "active" : ""}`}
+              onClick={() => activateQuickStamp(createXBoxStampMeta())}
+              title="Stamp X Box [✗] — mark unfinished item (Esc to finish)"
+              style={{ color: "#dc2626" }}
+            >
+              <SquareX size={15} />
+            </button>
+            <button
+              className={`icon-btn ${tool === "imageStamp" && pendingStampMeta?.label === "IN PROGRESS" ? "active" : ""}`}
+              onClick={() => activateQuickStamp(createInProgressStampMeta())}
+              title="Stamp 'IN PROGRESS' on image"
+              style={{ color: "#d97706", fontSize: 11.5, fontWeight: 600 }}
+            >
+              <Clock size={14} /> In Progress
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => setShowStampModal(true)}
+              title="All Quick Stamps"
+            >
+              <Stamp size={14} />
+            </button>
+            <div className="divider-v" />
+            <button
               className="icon-btn"
               onClick={() => {
                 setRotation((r) => (r + 90) % 360);
@@ -648,6 +720,7 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
                 annotations={annotations}
                 selectedId={selectedId}
                 pendingStampUrl={pendingStampUrl}
+                pendingStampMeta={pendingStampMeta}
                 onSelect={setSelectedId}
                 onAdd={(ann) => {
                   pushHistory();
@@ -675,11 +748,18 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
           tool={tool}
           style={style}
           hasSelection={selectedId !== null}
-          onSelectTool={setTool}
+          activeStampLabel={pendingStampMeta?.label || null}
+          onSelectTool={(nextTool) => {
+            setTool(nextTool);
+            if (nextTool !== "imageStamp") setPendingStampMeta(null);
+          }}
           onChangeStyle={(patch) => setStyle((s) => ({ ...s, ...patch }))}
           onOpenSignature={() => setShowSignatureModal(true)}
           onOpenStamp={() => setShowStampModal(true)}
-          onInsertImageStamp={handleInsertImageStamp}
+          onInsertImageStamp={() => {
+            setPendingStampMeta(null);
+            handleInsertImageStamp();
+          }}
           onDeleteSelected={() => {
             if (!selectedId) return;
             pushHistory();
@@ -692,6 +772,7 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
           <SignatureModal
             onClose={() => setShowSignatureModal(false)}
             onApply={(dataUrl) => {
+              setPendingStampMeta(null);
               setPendingStampUrl(dataUrl);
               setTool("signature");
               setShowSignatureModal(false);
@@ -703,11 +784,16 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
         {showStampModal && (
           <StampModal
             onClose={() => setShowStampModal(false)}
-            onApply={(dataUrl, label) => {
-              setPendingStampUrl(dataUrl);
+            onApply={(meta) => {
+              setPendingStampMeta(meta);
+              setPendingStampUrl(meta.dataUrl);
               setTool("imageStamp");
               setShowStampModal(false);
-              onNotify(`Click on the image to place "${label}" stamp.`);
+              onNotify(
+                meta.keepToolActive
+                  ? `Click items to stamp ${meta.label} (press Esc when done).`
+                  : `Click on the image to place "${meta.label}" stamp.`
+              );
             }}
           />
         )}

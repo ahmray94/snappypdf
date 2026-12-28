@@ -32,6 +32,7 @@ interface FloatingToolbarProps {
   onInsertImageStamp: () => void;
   onDeleteSelected: () => void;
   showWhiteoutRedact?: boolean;
+  activeStampLabel?: string | null;
 }
 
 const COLORS = ["#111827", "#e11d48", "#2563eb", "#16a34a", "#f59e0b", "#7c3aed"];
@@ -46,7 +47,7 @@ const STROKE_PRESETS = [
 const TOOL_HINTS: Partial<Record<ToolType, string>> = {
   pen: "Draw freely • Esc to finish",
   highlighter: "Drag to highlight • Esc to finish",
-  text: "Click anywhere to type • Double-click existing text to edit",
+  text: "Click anywhere to type (auto-expands on one line • Enter for new line)",
   whiteout: "Click any existing PDF text to edit in place — or drag to whiteout & replace",
   redact: "Drag to permanently blackout sensitive info",
   rect: "Drag to draw rectangle",
@@ -69,11 +70,15 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   onInsertImageStamp,
   onDeleteSelected,
   showWhiteoutRedact = true,
+  activeStampLabel,
 }) => {
   const showDrawStyle = tool === "pen" || tool === "highlighter";
   const showShapeStyle = tool === "rect" || tool === "ellipse" || tool === "line" || tool === "arrow";
   const showTextStyle = tool === "text";
-  const hint = TOOL_HINTS[tool];
+  const hint =
+    tool === "imageStamp" && activeStampLabel
+      ? `Click anywhere on the page to stamp "${activeStampLabel}" • Esc to finish`
+      : TOOL_HINTS[tool];
 
   return (
     <div className="floating-dock-wrap">

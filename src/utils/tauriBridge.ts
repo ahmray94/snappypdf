@@ -14,6 +14,26 @@ export function getFileNameFromPath(filePath: string): string {
   return parts[parts.length - 1] || filePath;
 }
 
+export const TEXT_EXTENSIONS = [
+  "txt",
+  "md",
+  "markdown",
+  "rtf",
+  "json",
+  "log",
+  "xml",
+  "yaml",
+  "yml",
+  "ini",
+  "conf",
+  "sql",
+  "js",
+  "ts",
+  "py",
+  "html",
+  "css",
+];
+
 export function detectDocKind(filename: string): DocKind | null {
   const ext = getExtension(filename);
   if (ext === "pdf") return "pdf";
@@ -21,6 +41,7 @@ export function detectDocKind(filename: string): DocKind | null {
   if (["png", "jpg", "jpeg", "webp", "bmp", "gif"].includes(ext)) return "image";
   if (ext === "docx") return "docx";
   if (["xlsx", "xls", "csv"].includes(ext)) return "xlsx";
+  if (TEXT_EXTENSIONS.includes(ext)) return "text";
   return null;
 }
 
@@ -71,12 +92,33 @@ export async function pickOpenFiles(
       : [
           {
             name: "All Supported Documents",
-            extensions: ["pdf", "tif", "tiff", "docx", "xlsx", "xls", "csv", "png", "jpg", "jpeg", "webp", "bmp", "gif"],
+            extensions: [
+              "pdf",
+              "tif",
+              "tiff",
+              "docx",
+              "xlsx",
+              "xls",
+              "csv",
+              "txt",
+              "md",
+              "markdown",
+              "rtf",
+              "json",
+              "log",
+              "png",
+              "jpg",
+              "jpeg",
+              "webp",
+              "bmp",
+              "gif",
+            ],
           },
           { name: "PDF Documents", extensions: ["pdf"] },
           { name: "TIFF & Fax Files", extensions: ["tif", "tiff"] },
           { name: "Word Documents", extensions: ["docx"] },
           { name: "Excel & CSV", extensions: ["xlsx", "xls", "csv"] },
+          { name: "Text, Markdown & RTF", extensions: TEXT_EXTENSIONS },
           { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] },
         ];
 
@@ -176,6 +218,7 @@ export async function downloadAndInstallUpdate(installerUrl: string): Promise<vo
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
+  if (!/^https?:\/\//i.test(url.trim())) return;
   if (isTauriEnv()) {
     try {
       const { openUrl } = await import("@tauri-apps/plugin-opener");
@@ -220,6 +263,38 @@ export async function subscribeFileDrop(
     return unlisten;
   } catch {
     return () => {};
+  }
+}
+
+export async function subscribeWindowCloseRequested(
+  onCloseRequest: () => boolean
+): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const win = getCurrentWindow();
+    const unlisten = await win.onCloseRequested((event) => {
+      const shouldPrevent = onCloseRequest();
+      if (shouldPrevent) {
+        event.preventDefault();
+      }
+    });
+    return unlisten;
+  } catch {
+    return () => {};
+  }
+}
+
+export async function forceCloseWindow(): Promise<void> {
+  if (!isTauriEnv()) {
+    window.close();
+    return;
+  }
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().destroy();
+  } catch {
+    window.close();
   }
 }
 

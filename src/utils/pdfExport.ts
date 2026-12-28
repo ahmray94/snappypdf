@@ -731,7 +731,9 @@ export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promis
     font: PDFFont,
     indent = 0,
     spaceBefore = 0,
-    spaceAfter = 8
+    spaceAfter = 8,
+    align: "left" | "center" | "right" = "left",
+    colorHex?: string
   ) => {
     const clean = sanitizeWinAnsi(text.trim());
     if (!clean) {
@@ -741,15 +743,21 @@ export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promis
     y -= spaceBefore;
     const lines = wrapTextLines(clean, font, size, maxW - indent);
     const lineH = size * 1.38;
+    const drawCol = colorHex ? pdfColor(colorHex) : rgb(0.11, 0.12, 0.15);
     for (const line of lines) {
       ensureSpace(lineH);
       if (line) {
+        let x = marginX + indent;
+        if (align === "center" || align === "right") {
+          const w = font.widthOfTextAtSize(line, size);
+          x = align === "center" ? marginX + (maxW - w) / 2 : marginX + maxW - w;
+        }
         page.drawText(line, {
-          x: marginX + indent,
+          x,
           y: y - size,
           size,
           font,
-          color: rgb(0.11, 0.12, 0.15),
+          color: drawCol,
         });
       }
       y -= lineH;
@@ -757,7 +765,36 @@ export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promis
     y -= spaceAfter;
   };
 
-  const walk = (node: Node) => {
+  const drawImageEl = async (imgEl: HTMLImageElement) => {
+    const src = imgEl.getAttribute("src") || "";
+    if (!src.startsWith("data:image/")) return;
+    try {
+      const { bytes, isPng } = dataUrlToBytes(src);
+      const embedded = isPng ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
+      const scale = Math.min(1, maxW / embedded.width, 320 / embedded.height);
+      const drawW = embedded.width * scale;
+      const drawH = embedded.height * scale;
+      ensureSpace(drawH + 10);
+      page.drawImage(embedded, {
+        x: marginX,
+        y: y - drawH,
+        width: drawW,
+        height: drawH,
+      });
+      y -= drawH + 10;
+    } catch {
+      // Skip unsupported image encoding gracefully
+    }
+  };
+
+  const getAlign = (el: HTMLElement): "left" | "center" | "right" => {
+    const a = (el.style?.textAlign || el.getAttribute("align") || "").toLowerCase();
+    if (a === "center") return "center";
+    if (a === "right") return "right";
+    return "left";
+  };
+
+  const walk = async (node: Node) => {
     if (node.nodeType === Node.TEXT_NODE) {
       const txt = node.textContent || "";
       if (txt.trim()) drawBlock(txt, 11, regular);
@@ -766,26 +803,67 @@ export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promis
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as HTMLElement;
     const tag = el.tagName.toLowerCase();
+    const align = getAlign(el);
+
+    if (tag === "hr") {
+      if (el.classList.contains("word-page-break")) {
+        page = pdfDoc.addPage([pageW, pageH]);
+        y = pageH - marginTop;
+      } else {
+        ensureSpace(14);
+        page.drawLine({
+          start: { x: marginX, y: y - 6 },
+          end: { x: pageW - marginX, y: y - 6 },
+          thickness: 0.7,
+          color: rgb(0.8, 0.82, 0.86),
+        });
+        y -= 14;
+      }
+      return;
+    }
+
+    if (tag === "img") {
+      await drawImageEl(el as HTMLImageElement);
+      return;
+    }
 
     if (tag === "h1") {
-      drawBlock(el.innerText, 20, bold, 0, 8, 10);
+      drawBlock(el.innerText, 20, bold, 0, 8, 10, align);
     } else if (tag === "h2") {
-      drawBlock(el.innerText, 16, bold, 0, 6, 8);
+      drawBlock(el.innerText, 16, bold, 0, 6, 8, align);
     } else if (tag === "h3") {
-      drawBlock(el.innerText, 13, bold, 0, 4, 6);
+      drawBlock(el.innerText, 13, bold, 0, 4, 6, align);
     } else if (tag === "p" || tag === "div") {
-      if (el.children.length > 0 && Array.from(el.children).some((c) => ["P", "DIV", "H1", "H2", "H3", "UL", "OL", "TABLE"].includes(c.tagName))) {
-        Array.from(el.childNodes).forEach(walk);
+      const imgs = Array.from(el.querySelectorAll("img"));
+      if (
+        el.children.length > 0 &&
+        Array.from(el.children).some((c) =>
+          ["P", "DIV", "H1", "H2", "H3", "UL", "OL", "TABLE", "HR", "BLOCKQUOTE"].includes(c.tagName)
+        )
+      ) {
+        for (const child of Array.from(el.childNodes)) {
+          await walk(child);
+        }
       } else {
-        const isBold = el.querySelector("strong, b") !== null && el.innerText.trim() === (el.querySelector("strong, b") as HTMLElement)?.innerText?.trim();
-        const isItalic = el.querySelector("em, i") !== null && el.innerText.trim() === (el.querySelector("em, i") as HTMLElement)?.innerText?.trim();
-        drawBlock(el.innerText, 11, isBold ? bold : isItalic ? italic : regular, 0, 0, 8);
+        const text = el.innerText.trim();
+        if (text) {
+          const isBold =
+            el.querySelector("strong, b") !== null &&
+            text === (el.querySelector("strong, b") as HTMLElement)?.innerText?.trim();
+          const isItalic =
+            el.querySelector("em, i") !== null &&
+            text === (el.querySelector("em, i") as HTMLElement)?.innerText?.trim();
+          drawBlock(text, 11, isBold ? bold : isItalic ? italic : regular, 0, 0, 8, align);
+        }
+        for (const img of imgs) {
+          await drawImageEl(img);
+        }
       }
     } else if (tag === "ul" || tag === "ol") {
       const items = Array.from(el.children).filter((c) => c.tagName.toLowerCase() === "li");
       items.forEach((li, idx) => {
         const prefix = tag === "ol" ? `${idx + 1}. ` : "* ";
-        drawBlock(prefix + (li as HTMLElement).innerText, 11, regular, 16, 0, 4);
+        drawBlock(prefix + (li as HTMLElement).innerText, 11, regular, 16, 0, 4, align);
       });
       y -= 4;
     } else if (tag === "table") {
@@ -808,7 +886,10 @@ export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promis
             color: r === 0 ? rgb(0.94, 0.95, 0.97) : undefined,
           });
           const val = sanitizeWinAnsi((cell as HTMLElement).innerText.trim());
-          const clipped = val.length > Math.floor(colW / 5.5) ? val.slice(0, Math.max(1, Math.floor(colW / 5.5) - 1)) + ".." : val;
+          const clipped =
+            val.length > Math.floor(colW / 5.5)
+              ? val.slice(0, Math.max(1, Math.floor(colW / 5.5) - 1)) + ".."
+              : val;
           page.drawText(clipped, {
             x: cx + 5,
             y: y - 14,
@@ -821,13 +902,17 @@ export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promis
       }
       y -= 10;
     } else if (tag === "blockquote") {
-      drawBlock(el.innerText, 11, italic, 20, 4, 8);
+      drawBlock(el.innerText, 11, italic, 20, 4, 8, align);
     } else {
-      Array.from(el.childNodes).forEach(walk);
+      for (const child of Array.from(el.childNodes)) {
+        await walk(child);
+      }
     }
   };
 
-  Array.from(container.childNodes).forEach(walk);
+  for (const child of Array.from(container.childNodes)) {
+    await walk(child);
+  }
 
   // Subtle footer with page numbers
   const pages = pdfDoc.getPages();
@@ -845,6 +930,62 @@ export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promis
   return await pdfDoc.save();
 }
 
+export async function plainTextToPdfBytes(
+  text: string,
+  docTitle: string,
+  monospace = false
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const font = await pdfDoc.embedFont(
+    monospace ? StandardFonts.Courier : StandardFonts.Helvetica
+  );
+  const metaFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
+
+  const pageW = 612;
+  const pageH = 792;
+  const marginX = 48;
+  const marginTop = 52;
+  const marginBottom = 46;
+  const maxW = pageW - marginX * 2;
+  const fontSize = monospace ? 9.5 : 10.5;
+  const lineH = fontSize * 1.42;
+
+  let page = pdfDoc.addPage([pageW, pageH]);
+  let y = pageH - marginTop;
+
+  const lines = wrapTextLines(text || "", font, fontSize, maxW);
+  for (const line of lines) {
+    if (y - lineH < marginBottom) {
+      page = pdfDoc.addPage([pageW, pageH]);
+      y = pageH - marginTop;
+    }
+    if (line) {
+      page.drawText(line, {
+        x: marginX,
+        y: y - fontSize,
+        size: fontSize,
+        font,
+        color: rgb(0.11, 0.12, 0.15),
+      });
+    }
+    y -= lineH;
+  }
+
+  const pages = pdfDoc.getPages();
+  pages.forEach((p, idx) => {
+    const label = sanitizeWinAnsi(`${docTitle}  |  Page ${idx + 1} of ${pages.length}`);
+    p.drawText(label, {
+      x: marginX,
+      y: 24,
+      size: 8.5,
+      font: metaFont,
+      color: rgb(0.5, 0.52, 0.56),
+    });
+  });
+
+  return await pdfDoc.save();
+}
+
 export async function sheetsToPdfBytes(
   sheets: SheetData[],
   docTitle: string,
@@ -853,6 +994,8 @@ export async function sheetsToPdfBytes(
   const pdfDoc = await PDFDocument.create();
   const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const italic = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
+  const boldItalic = await pdfDoc.embedFont(StandardFonts.HelveticaBoldOblique);
 
   const pageW = 792; // Landscape Letter for spreadsheets
   const pageH = 612;
@@ -877,7 +1020,19 @@ export async function sheetsToPdfBytes(
     maxCol = Math.max(maxCol, 1);
 
     const visibleCols = Math.min(maxCol, 14);
-    const colW = usableW / visibleCols;
+    const rawWidths = Array.from(
+      { length: visibleCols },
+      (_, c) => sheet.colWidths?.[c] || 112
+    );
+    const totalRawW = rawWidths.reduce((a, b) => a + b, 0) || 1;
+    const colWidths = rawWidths.map((w) => (w / totalRawW) * usableW);
+    const colStarts: number[] = [];
+    let runningX = marginX;
+    for (let c = 0; c < visibleCols; c++) {
+      colStarts.push(runningX);
+      runningX += colWidths[c];
+    }
+
     const rowH = 20;
 
     let page = pdfDoc.addPage([pageW, pageH]);
@@ -901,7 +1056,17 @@ export async function sheetsToPdfBytes(
         drawSheetHeader();
       }
       for (let c = 0; c < visibleCols; c++) {
-        const cx = marginX + c * colW;
+        const cx = colStarts[c];
+        const colW = colWidths[c];
+        const cellStyle = sheet.styles?.[`${r}:${c}`];
+        const bgColor = cellStyle?.bg
+          ? pdfColor(cellStyle.bg)
+          : r === 0
+          ? rgb(0.93, 0.94, 0.97)
+          : r % 2 === 1
+          ? rgb(1, 1, 1)
+          : rgb(0.985, 0.988, 0.992);
+
         page.drawRectangle({
           x: cx,
           y: y - rowH,
@@ -909,17 +1074,31 @@ export async function sheetsToPdfBytes(
           height: rowH,
           borderColor: rgb(0.82, 0.84, 0.88),
           borderWidth: 0.5,
-          color: r === 0 ? rgb(0.93, 0.94, 0.97) : r % 2 === 1 ? rgb(1, 1, 1) : rgb(0.985, 0.988, 0.992),
+          color: bgColor,
         });
+
         const display = sanitizeWinAnsi(evaluateCell(sheet, r, c));
         const maxChars = Math.max(3, Math.floor((colW - 8) / 5.2));
         const clipped = display.length > maxChars ? display.slice(0, maxChars - 1) + "…" : display;
-        page.drawText(sanitizeWinAnsi(clipped), {
-          x: cx + 4,
+        const isBold = cellStyle?.bold ?? r === 0;
+        const isItalic = cellStyle?.italic ?? false;
+        const cellFont = isBold && isItalic ? boldItalic : isBold ? bold : isItalic ? italic : regular;
+        const textCol = cellStyle?.color ? pdfColor(cellStyle.color) : rgb(0.12, 0.13, 0.16);
+        const safeClipped = sanitizeWinAnsi(clipped);
+        const textW = cellFont.widthOfTextAtSize(safeClipped, 8.5);
+        const defaultAlign =
+          display !== "" && !isNaN(Number(display.replace(/[$,%]/g, ""))) ? "right" : "left";
+        const align = cellStyle?.align || defaultAlign;
+        let tx = cx + 4;
+        if (align === "center") tx = cx + Math.max(4, (colW - textW) / 2);
+        else if (align === "right") tx = cx + Math.max(4, colW - textW - 4);
+
+        page.drawText(safeClipped, {
+          x: tx,
           y: y - 13.5,
           size: 8.5,
-          font: r === 0 ? bold : regular,
-          color: rgb(0.12, 0.13, 0.16),
+          font: cellFont,
+          color: textCol,
         });
       }
       y -= rowH;

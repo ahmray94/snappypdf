@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  FileCode2,
   FilePlus2,
   FileSpreadsheet,
   FileText,
@@ -16,6 +17,7 @@ interface HomeScreenProps {
   onNewBlankPdf: () => void;
   onNewWordDoc: () => void;
   onNewSpreadsheet: () => void;
+  onNewTextDoc: () => void;
   onOpenBatch: () => void;
   onOpenRecent: (file: RecentFile) => void;
   onClearRecent: () => void;
@@ -28,6 +30,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onNewBlankPdf,
   onNewWordDoc,
   onNewSpreadsheet,
+  onNewTextDoc,
   onOpenBatch,
   onOpenRecent,
   onClearRecent,
@@ -37,9 +40,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       <div className="home-hero">
         <h1>SnappyPDF</h1>
         <p>
-          Fast, clutter-free viewing &amp; editing for <strong>PDF</strong>, <strong>TIFF / Fax</strong>,{" "}
-          <strong>Word</strong>, <strong>Excel</strong>, and <strong>Images</strong>. Draw,
-          annotate, edit text, clean up faxes, sign, convert to PDF, save &amp; print.
+          All-in-one, clutter-free viewing &amp; editing for <strong>PDF</strong>,{" "}
+          <strong>TIFF / Fax</strong>, <strong>Word</strong>, <strong>Excel</strong>,{" "}
+          <strong>Notes / MD / RTF</strong>, and <strong>Images</strong> — with side-by-side split view.
         </p>
       </div>
 
@@ -62,7 +65,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <FolderOpen size={24} />
         </div>
         <div style={{ fontSize: 15, fontWeight: 600 }}>
-          Drop any PDF, TIFF/Fax, Word, Excel, or Image here
+          Drop any PDF, TIFF/Fax, Word, Excel, Text/MD/RTF, or Image here
         </div>
         <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
           or click to browse files &nbsp;•&nbsp; Ctrl+O
@@ -97,8 +100,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <button className="quick-card" onClick={onNewSpreadsheet}>
           <FileSpreadsheet size={20} color="#16a34a" />
           <div>
-            <div className="quick-card-title">Quick Sheet</div>
-            <div className="quick-card-sub">Tables, formulas &amp; PDF</div>
+            <div className="quick-card-title">Spreadsheet</div>
+            <div className="quick-card-sub">Formulas, styles &amp; PDF</div>
+          </div>
+        </button>
+
+        <button className="quick-card" onClick={onNewTextDoc}>
+          <FileCode2 size={20} color="#0d9488" />
+          <div>
+            <div className="quick-card-title">Note / Markdown</div>
+            <div className="quick-card-sub">TXT, MD, RTF &amp; JSON</div>
           </div>
         </button>
       </div>

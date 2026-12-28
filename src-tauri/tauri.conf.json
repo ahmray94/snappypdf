@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SnappyPDF",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "identifier": "com.snappypdf.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -60,6 +60,11 @@
         "ext": ["png", "jpg", "jpeg", "webp", "bmp"],
         "name": "Image",
         "description": "Image File"
+      },
+      {
+        "ext": ["txt", "md", "rtf", "json", "log"],
+        "name": "Text & Markdown Document",
+        "description": "Text, Markdown, or RTF Document"
       }
     ],
     "windows": {

@@ -1,7 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDownCircle,
+  ArrowLeftRight,
+  Columns2,
+  FileCode2,
   FileOutput,
+  FileSpreadsheet,
+  FileText,
   FolderOpen,
   Layers,
   Moon,
@@ -16,18 +21,21 @@ import { DocumentTab, RecentFile, UpdateCheckResult } from "./types/document";
 import { HomeScreen } from "./components/HomeScreen";
 import { BatchModal } from "./components/BatchModal";
 import { UpdateModal } from "./components/UpdateModal";
+import { ConfirmModal } from "./components/ConfirmModal";
 import { EditorHandle, PdfEditor } from "./components/PdfEditor";
 import { TiffFaxEditor } from "./components/TiffFaxEditor";
 import { ImageEditor } from "./components/ImageEditor";
 import { WordEditor } from "./components/WordEditor";
 import { ExcelEditor } from "./components/ExcelEditor";
+import { TextEditor } from "./components/TextEditor";
 import { createBlankPdfBytes } from "./utils/pdfExport";
-import { padSheetRows } from "./utils/xlsxIO";
+import { padColWidths, padSheetRows } from "./utils/xlsxIO";
 import {
   checkGithubUpdate,
   clearRecentFiles,
   detectDocKind,
   downloadAndInstallUpdate,
+  forceCloseWindow,
   getFileNameFromPath,
   getStartupFiles,
   isTauriEnv,
@@ -37,6 +45,7 @@ import {
   readFileBytes,
   recordRecentFile,
   subscribeFileDrop,
+  subscribeWindowCloseRequested,
 } from "./utils/tauriBridge";
 
 function tabUid(): string {
@@ -46,6 +55,11 @@ function tabUid(): string {
 export default function App() {
   const [tabs, setTabs] = useState<DocumentTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
+  const [splitActive, setSplitActive] = useState(false);
+  const [splitTabId, setSplitTabId] = useState<string | null>(null);
+  const [focusedPane, setFocusedPane] = useState<"left" | "right">("left");
+  const [splitRatio, setSplitRatio] = useState(50);
+
   const [recentFiles, setRecentFiles] = useState<RecentFile[]>(() => loadRecentFiles());
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     return (localStorage.getItem("snappypdf_theme") as "light" | "dark") || "light";
@@ -59,8 +73,18 @@ export default function App() {
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Unsaved-changes guard states
+  const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null);
+  const [pendingAppExit, setPendingAppExit] = useState(false);
+  const [savingBeforeClose, setSavingBeforeClose] = useState(false);
+
   const editorRefs = useRef<Map<string, EditorHandle | null>>(new Map());
+  const tabsRef = useRef<DocumentTab[]>(tabs);
+  const workspaceRef = useRef<HTMLElement>(null);
+  const draggingSplitRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
+
+  tabsRef.current = tabs;
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -73,6 +97,68 @@ export default function App() {
     localStorage.setItem("snappypdf_theme", theme);
   }, [theme]);
 
+  // Dragging split divider
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!draggingSplitRef.current || !workspaceRef.current) return;
+      const rect = workspaceRef.current.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((e.clientX - rect.left) / rect.width) * 100;
+      setSplitRatio(Math.max(25, Math.min(75, pct)));
+    };
+    const onUp = () => {
+      draggingSplitRef.current = false;
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
+
+  // Intercept window close when there are unsaved changes
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    subscribeWindowCloseRequested(() => {
+      const hasDirty = tabsRef.current.some((t) => t.dirty);
+      if (hasDirty) {
+        setPendingAppExit(true);
+        return true; // prevent immediate close
+      }
+      return false;
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (tabsRef.current.some((t) => t.dirty)) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+
+    return () => {
+      unlisten?.();
+      window.removeEventListener("beforeunload", onBeforeUnload);
+    };
+  }, []);
+
+  const placeTabInWorkspace = useCallback(
+    (newTab: DocumentTab) => {
+      setTabs((prev) => [...prev, newTab]);
+      if (splitActive && (focusedPane === "right" || !splitTabId) && activeTabId) {
+        setSplitTabId(newTab.id);
+        setFocusedPane("right");
+      } else {
+        setActiveTabId(newTab.id);
+        setFocusedPane("left");
+      }
+    },
+    [splitActive, focusedPane, splitTabId, activeTabId]
+  );
+
   const openPickedFile = useCallback(
     (name: string, path: string | null, bytes: Uint8Array) => {
       const kind = detectDocKind(name);
@@ -81,16 +167,15 @@ export default function App() {
         return;
       }
 
-      // If already open by path, focus existing tab
       if (path) {
-        let existingId: string | null = null;
-        setTabs((prev) => {
-          const found = prev.find((t) => t.path === path);
-          if (found) existingId = found.id;
-          return prev;
-        });
-        if (existingId) {
-          setActiveTabId(existingId);
+        const existing = tabsRef.current.find((t) => t.path === path);
+        if (existing) {
+          if (splitActive && existing.id === splitTabId) {
+            setFocusedPane("right");
+          } else {
+            setActiveTabId(existing.id);
+            setFocusedPane("left");
+          }
           return;
         }
         setRecentFiles(recordRecentFile(path, name, kind));
@@ -105,10 +190,9 @@ export default function App() {
         bytes,
         dirty: false,
       };
-      setTabs((prev) => [...prev, newTab]);
-      setActiveTabId(id);
+      placeTabInWorkspace(newTab);
     },
-    [notify]
+    [notify, placeTabInWorkspace, splitActive, splitTabId]
   );
 
   const openPaths = useCallback(
@@ -190,85 +274,183 @@ export default function App() {
 
   const handleNewBlankPdf = useCallback(async () => {
     const bytes = await createBlankPdfBytes();
-    const id = tabUid();
-    setTabs((prev) => [
-      ...prev,
-      { id, title: "Untitled.pdf", path: null, kind: "pdf", bytes, dirty: true },
-    ]);
-    setActiveTabId(id);
-  }, []);
+    placeTabInWorkspace({
+      id: tabUid(),
+      title: "Untitled.pdf",
+      path: null,
+      kind: "pdf",
+      bytes,
+      dirty: true,
+    });
+  }, [placeTabInWorkspace]);
 
   const handleNewWordDoc = useCallback(() => {
-    const id = tabUid();
-    setTabs((prev) => [
-      ...prev,
-      {
-        id,
-        title: "Untitled.docx",
-        path: null,
-        kind: "docx",
-        bytes: new Uint8Array(),
-        dirty: true,
-        initialHtml: "<h1>Untitled Document</h1><p>Start writing here...</p>",
-      },
-    ]);
-    setActiveTabId(id);
-  }, []);
+    placeTabInWorkspace({
+      id: tabUid(),
+      title: "Untitled.docx",
+      path: null,
+      kind: "docx",
+      bytes: new Uint8Array(),
+      dirty: true,
+      initialHtml: "<h1>Untitled Document</h1><p>Start writing here...</p>",
+    });
+  }, [placeTabInWorkspace]);
 
   const handleNewSpreadsheet = useCallback(() => {
-    const id = tabUid();
-    setTabs((prev) => [
-      ...prev,
-      {
-        id,
-        title: "Untitled.xlsx",
-        path: null,
-        kind: "xlsx",
-        bytes: new Uint8Array(),
-        dirty: true,
-        initialSheets: [
-          {
-            name: "Sheet1",
-            rows: padSheetRows([
-              ["Item", "Qty", "Price", "Total"],
-              ["Sample Item", "2", "15", "=B2*C2"],
-            ]),
+    const rows = padSheetRows([
+      ["Item", "Qty", "Unit Price", "Total"],
+      ["Office Supplies", "4", "24.50", "=B2*C2"],
+      ["Printer Paper", "6", "12.00", "=B3*C3"],
+      ["Subtotal", "", "", "=SUM(D2:D3)"],
+    ]);
+    placeTabInWorkspace({
+      id: tabUid(),
+      title: "Untitled.xlsx",
+      path: null,
+      kind: "xlsx",
+      bytes: new Uint8Array(),
+      dirty: true,
+      initialSheets: [
+        {
+          name: "Sheet1",
+          rows,
+          colWidths: padColWidths([180, 72, 110, 120], rows[0].length),
+          styles: {
+            "1:2": { numFormat: "currency" },
+            "1:3": { numFormat: "currency" },
+            "2:2": { numFormat: "currency" },
+            "2:3": { numFormat: "currency" },
+            "3:0": { bold: true },
+            "3:3": { bold: true, numFormat: "currency" },
           },
-        ],
-      },
-    ]);
-    setActiveTabId(id);
-  }, []);
+          freezeHeader: true,
+        },
+      ],
+    });
+  }, [placeTabInWorkspace]);
 
-  const openGeneratedPdfTab = useCallback((title: string, bytes: Uint8Array) => {
-    const id = tabUid();
-    setTabs((prev) => [
-      ...prev,
-      { id, title, path: null, kind: "pdf", bytes, dirty: true },
-    ]);
-    setActiveTabId(id);
-  }, []);
+  const handleNewTextDoc = useCallback(() => {
+    placeTabInWorkspace({
+      id: tabUid(),
+      title: "Notes.md",
+      path: null,
+      kind: "text",
+      bytes: new Uint8Array(),
+      dirty: true,
+      initialText:
+        "# Quick Notes\n\n- [ ] Review attached PDF\n- [ ] Update budget sheet\n\n## Summary\nWrite plain text, Markdown notes, or open `.txt`, `.md`, `.rtf`, `.json`, and `.log` files directly in SnappyPDF.\n",
+    });
+  }, [placeTabInWorkspace]);
 
-  const closeTab = useCallback(
+  const openGeneratedPdfTab = useCallback(
+    (title: string, bytes: Uint8Array) => {
+      placeTabInWorkspace({
+        id: tabUid(),
+        title,
+        path: null,
+        kind: "pdf",
+        bytes,
+        dirty: true,
+      });
+    },
+    [placeTabInWorkspace]
+  );
+
+  const forceCloseTab = useCallback(
     (id: string) => {
       setTabs((prev) => {
         const idx = prev.findIndex((t) => t.id === id);
         const next = prev.filter((t) => t.id !== id);
         if (activeTabId === id) {
-          const fallback = next[Math.max(0, idx - 1)] || next[0] || null;
+          const fallback =
+            next.find((t) => t.id !== splitTabId) ||
+            next[Math.max(0, idx - 1)] ||
+            next[0] ||
+            null;
           setActiveTabId(fallback ? fallback.id : null);
+          if (fallback && fallback.id === splitTabId) {
+            setSplitTabId(null);
+            setSplitActive(false);
+          }
+        }
+        if (splitTabId === id) {
+          const another = next.find((t) => t.id !== activeTabId) || null;
+          setSplitTabId(another ? another.id : null);
+          if (!another) setSplitActive(false);
+          setFocusedPane("left");
+        }
+        if (next.length === 0) {
+          setSplitActive(false);
+          setSplitTabId(null);
         }
         return next;
       });
       editorRefs.current.delete(id);
     },
-    [activeTabId]
+    [activeTabId, splitTabId]
   );
 
-  const activeEditor = activeTabId ? editorRefs.current.get(activeTabId) : null;
+  const requestCloseTab = useCallback(
+    (id: string) => {
+      const target = tabsRef.current.find((t) => t.id === id);
+      if (target?.dirty) {
+        setPendingCloseTabId(id);
+        return;
+      }
+      forceCloseTab(id);
+    },
+    [forceCloseTab]
+  );
+
+  const handleToggleSplitView = () => {
+    if (splitActive) {
+      setSplitActive(false);
+      setSplitTabId(null);
+      setFocusedPane("left");
+      return;
+    }
+    if (!activeTabId) return;
+    const other = tabs.find((t) => t.id !== activeTabId) || null;
+    setSplitActive(true);
+    setSplitTabId(other ? other.id : null);
+    setFocusedPane(other ? "right" : "left");
+  };
+
+  const handleSwapPanes = () => {
+    if (!splitActive || !activeTabId || !splitTabId) return;
+    const prevLeft = activeTabId;
+    setActiveTabId(splitTabId);
+    setSplitTabId(prevLeft);
+  };
+
+  const handleSelectTabFromStrip = (tabId: string) => {
+    if (!splitActive) {
+      setActiveTabId(tabId);
+      setFocusedPane("left");
+      return;
+    }
+    if (tabId === activeTabId) {
+      setFocusedPane("left");
+      return;
+    }
+    if (tabId === splitTabId) {
+      setFocusedPane("right");
+      return;
+    }
+    if (focusedPane === "right") {
+      setSplitTabId(tabId);
+    } else {
+      setActiveTabId(tabId);
+    }
+  };
+
+  const focusedTabId =
+    splitActive && focusedPane === "right" && splitTabId ? splitTabId : activeTabId;
+  const focusedEditor = focusedTabId ? editorRefs.current.get(focusedTabId) : null;
+  const focusedTab = tabs.find((t) => t.id === focusedTabId) || null;
   const activeTab = tabs.find((t) => t.id === activeTabId) || null;
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts target the currently focused pane
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const ctrl = e.ctrlKey || e.metaKey;
@@ -279,26 +461,33 @@ export default function App() {
         handleBrowseOpen();
       } else if (k === "s") {
         e.preventDefault();
-        activeEditor?.save(e.shiftKey);
+        focusedEditor?.save(e.shiftKey);
       } else if (k === "p") {
         e.preventDefault();
-        activeEditor?.print();
-      } else if (k === "f" && activeTab?.kind === "pdf") {
+        focusedEditor?.print();
+      } else if (
+        k === "f" &&
+        focusedTab &&
+        (focusedTab.kind === "pdf" ||
+          focusedTab.kind === "docx" ||
+          focusedTab.kind === "xlsx" ||
+          focusedTab.kind === "text")
+      ) {
         e.preventDefault();
-        activeEditor?.toggleSearch?.();
-      } else if (k === "b" && (activeTab?.kind === "pdf" || activeTab?.kind === "tiff")) {
+        focusedEditor?.toggleSearch?.();
+      } else if (k === "b" && (focusedTab?.kind === "pdf" || focusedTab?.kind === "tiff")) {
         e.preventDefault();
-        activeEditor?.toggleSidebar?.();
-      } else if (k === "w" && activeTabId) {
+        focusedEditor?.toggleSidebar?.();
+      } else if (k === "w" && focusedTabId) {
         e.preventDefault();
-        closeTab(activeTabId);
+        requestCloseTab(focusedTabId);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleBrowseOpen, activeEditor, activeTab, activeTabId, closeTab]);
+  }, [handleBrowseOpen, focusedEditor, focusedTab, focusedTabId, requestCloseTab]);
 
-  // Browser HTML5 drag-drop fallback (useful when running in Vite dev browser)
+  // Browser HTML5 drag-drop fallback
   const handleHtmlDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
@@ -307,6 +496,120 @@ export default function App() {
       const buf = new Uint8Array(await f.arrayBuffer());
       openPickedFile(f.name, null, buf);
     }
+  };
+
+  // Unsaved-changes modal handlers
+  const pendingCloseTab = pendingCloseTabId
+    ? tabs.find((t) => t.id === pendingCloseTabId) || null
+    : null;
+  const dirtyTabs = tabs.filter((t) => t.dirty);
+
+  const handleSaveAndCloseTab = async () => {
+    if (!pendingCloseTabId) return;
+    setSavingBeforeClose(true);
+    try {
+      await editorRefs.current.get(pendingCloseTabId)?.save(false);
+      // Give React one tick to flush dirty:false if save succeeded
+      await new Promise((r) => setTimeout(r, 40));
+      const stillDirty = tabsRef.current.find((t) => t.id === pendingCloseTabId)?.dirty;
+      if (!stillDirty) {
+        forceCloseTab(pendingCloseTabId);
+        setPendingCloseTabId(null);
+      }
+    } finally {
+      setSavingBeforeClose(false);
+    }
+  };
+
+  const handleSaveAllAndExit = async () => {
+    setSavingBeforeClose(true);
+    try {
+      for (const t of tabsRef.current.filter((x) => x.dirty)) {
+        await editorRefs.current.get(t.id)?.save(false);
+      }
+      await new Promise((r) => setTimeout(r, 50));
+      const remainingDirty = tabsRef.current.some((x) => x.dirty);
+      if (!remainingDirty) {
+        setPendingAppExit(false);
+        await forceCloseWindow();
+      }
+    } finally {
+      setSavingBeforeClose(false);
+    }
+  };
+
+  const renderPaneHeader = (pane: "left" | "right", tabId: string | null) => {
+    const isFocused = focusedPane === pane;
+    return (
+      <div
+        className={`split-pane-header ${isFocused ? "focused" : ""}`}
+        onMouseDown={() => setFocusedPane(pane)}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
+          <span
+            className="split-pane-dot"
+            style={{ background: isFocused ? "var(--accent)" : "var(--border-strong)" }}
+          />
+          <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)" }}>
+            {pane === "left" ? "Left" : "Right"}
+          </span>
+          <select
+            className="subbar-select"
+            style={{ height: 22, fontSize: 11.5, maxWidth: 220 }}
+            value={tabId || ""}
+            onChange={(e) => {
+              const val = e.target.value || null;
+              if (pane === "left") {
+                if (val && val === splitTabId) {
+                  handleSwapPanes();
+                } else if (val) {
+                  setActiveTabId(val);
+                }
+              } else {
+                if (val && val === activeTabId) {
+                  handleSwapPanes();
+                } else {
+                  setSplitTabId(val);
+                }
+              }
+              setFocusedPane(pane);
+            }}
+          >
+            {!tabId && <option value="">Choose tab...</option>}
+            {tabs.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.title} {t.dirty ? "•" : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+          {pane === "right" && activeTabId && splitTabId && (
+            <button
+              className="mini-icon-btn"
+              onClick={handleSwapPanes}
+              title="Swap Left & Right Panes"
+            >
+              <ArrowLeftRight size={13} />
+            </button>
+          )}
+          {pane === "right" && (
+            <button
+              className="mini-icon-btn"
+              onClick={() => {
+                setSplitActive(false);
+                setSplitTabId(null);
+                setFocusedPane("left");
+              }}
+              title="Close Split View"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -325,7 +628,10 @@ export default function App() {
       <header className="topbar">
         <button
           className="brand-btn"
-          onClick={() => setActiveTabId(null)}
+          onClick={() => {
+            setActiveTabId(null);
+            setSplitActive(false);
+          }}
           title="Home / Quick Start"
         >
           <span className="brand-badge">S</span>
@@ -333,32 +639,42 @@ export default function App() {
         </button>
 
         <div className="tabs-strip">
-          {tabs.map((tab) => (
-            <div
-              key={tab.id}
-              className={`doc-tab ${tab.id === activeTabId ? "active" : ""}`}
-              onClick={() => setActiveTabId(tab.id)}
-              title={tab.path || tab.title}
-            >
-              <span className={`tab-kind-pill ${tab.kind}`}>{tab.kind}</span>
-              <span className="tab-title">{tab.title}</span>
-              {tab.dirty && <span className="tab-dirty-dot" title="Unsaved changes" />}
-              <button
-                className="tab-close"
-                title="Close Tab (Ctrl+W)"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeTab(tab.id);
-                }}
+          {tabs.map((tab) => {
+            const isLeft = tab.id === activeTabId;
+            const isRight = splitActive && tab.id === splitTabId;
+            const isFocused = tab.id === focusedTabId;
+            return (
+              <div
+                key={tab.id}
+                className={`doc-tab ${isFocused ? "active" : isLeft || isRight ? "split-visible" : ""}`}
+                onClick={() => handleSelectTabFromStrip(tab.id)}
+                title={tab.path || tab.title}
               >
-                <X size={12} />
-              </button>
-            </div>
-          ))}
+                <span className={`tab-kind-pill ${tab.kind}`}>{tab.kind}</span>
+                <span className="tab-title">{tab.title}</span>
+                {splitActive && isLeft && <span className="split-badge">L</span>}
+                {splitActive && isRight && <span className="split-badge">R</span>}
+                {tab.dirty && <span className="tab-dirty-dot" title="Unsaved changes" />}
+                <button
+                  className="tab-close"
+                  title="Close Tab (Ctrl+W)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    requestCloseTab(tab.id);
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            );
+          })}
           <button
             className="mini-icon-btn"
             style={{ width: 28, height: 28, flexShrink: 0 }}
-            onClick={() => setActiveTabId(null)}
+            onClick={() => {
+              setActiveTabId(null);
+              setSplitActive(false);
+            }}
             title="New Tab / Home"
           >
             <Plus size={15} />
@@ -369,29 +685,40 @@ export default function App() {
           <button className="icon-btn" onClick={handleBrowseOpen} title="Open File (Ctrl+O)">
             <FolderOpen size={15} /> Open
           </button>
-          <button className="icon-btn" onClick={() => setShowBatchModal(true)} title="Batch Convert & Combine Folder/Files to PDF">
+          <button
+            className="icon-btn"
+            onClick={() => setShowBatchModal(true)}
+            title="Batch Convert & Combine Folder/Files to PDF"
+          >
             <Layers size={15} /> Batch
           </button>
 
           {activeTab && (
             <>
               <button
+                className={`icon-btn ${splitActive ? "active" : ""}`}
+                onClick={handleToggleSplitView}
+                title="Side-by-Side Split View (view two documents at once)"
+              >
+                <Columns2 size={15} /> Split
+              </button>
+              <button
                 className="icon-btn"
-                onClick={() => activeEditor?.save(false)}
-                title="Save (Ctrl+S) • Shift+Ctrl+S for Save As"
+                onClick={() => focusedEditor?.save(false)}
+                title="Save Focused Document (Ctrl+S) • Shift+Ctrl+S for Save As"
               >
                 <Save size={15} /> Save
               </button>
               <button
                 className="icon-btn"
-                onClick={() => activeEditor?.exportPdf()}
-                title={activeTab.kind === "pdf" ? "Save As PDF" : "Convert to PDF"}
+                onClick={() => focusedEditor?.exportPdf()}
+                title={focusedTab?.kind === "pdf" ? "Save As PDF" : "Convert to PDF"}
               >
-                <FileOutput size={15} /> {activeTab.kind === "pdf" ? "Save As" : "PDF"}
+                <FileOutput size={15} /> {focusedTab?.kind === "pdf" ? "Save As" : "PDF"}
               </button>
               <button
                 className="icon-btn"
-                onClick={() => activeEditor?.print()}
+                onClick={() => focusedEditor?.print()}
                 title="Print (Ctrl+P)"
               >
                 <Printer size={15} />
@@ -432,7 +759,7 @@ export default function App() {
       </header>
 
       {/* Main Content Area */}
-      <main className="workspace-body">
+      <main ref={workspaceRef} className="workspace-body">
         {!activeTab && (
           <HomeScreen
             recentFiles={recentFiles}
@@ -441,6 +768,7 @@ export default function App() {
             onNewBlankPdf={handleNewBlankPdf}
             onNewWordDoc={handleNewWordDoc}
             onNewSpreadsheet={handleNewSpreadsheet}
+            onNewTextDoc={handleNewTextDoc}
             onOpenBatch={() => setShowBatchModal(true)}
             onOpenRecent={(f) => openPaths([f.path])}
             onClearRecent={() => {
@@ -450,9 +778,40 @@ export default function App() {
           />
         )}
 
-        {/* Keep open tabs mounted (hidden when inactive) so switching tabs is instant with zero reload! */}
+        {/* Keep open tabs mounted so switching tabs or toggling Split View is instant with zero reload! */}
         {tabs.map((tab) => {
-          const visible = tab.id === activeTabId;
+          const isLeft = tab.id === activeTabId;
+          const isRight = splitActive && activeTab !== null && tab.id === splitTabId && tab.id !== activeTabId;
+          const visible = isLeft || isRight;
+
+          const paneStyle: React.CSSProperties = !visible
+            ? { display: "none" }
+            : splitActive && activeTab
+            ? isLeft
+              ? {
+                  display: "flex",
+                  flexDirection: "column",
+                  flex: `0 0 ${splitRatio}%`,
+                  order: 1,
+                  minWidth: 0,
+                  minHeight: 0,
+                }
+              : {
+                  display: "flex",
+                  flexDirection: "column",
+                  flex: "1 1 0",
+                  order: 3,
+                  minWidth: 0,
+                  minHeight: 0,
+                }
+            : {
+                display: "flex",
+                flexDirection: "column",
+                flex: 1,
+                minWidth: 0,
+                minHeight: 0,
+              };
+
           const commonProps = {
             tab,
             onMarkDirty: (dirty: boolean) =>
@@ -466,56 +825,137 @@ export default function App() {
           return (
             <div
               key={tab.id}
-              style={{
-                display: visible ? "flex" : "none",
-                flex: 1,
-                minWidth: 0,
-                minHeight: 0,
+              style={paneStyle}
+              onMouseDown={() => {
+                if (splitActive) {
+                  setFocusedPane(isRight ? "right" : "left");
+                }
               }}
             >
-              {tab.kind === "pdf" && (
-                <PdfEditor
-                  ref={(el) => {
-                    editorRefs.current.set(tab.id, el);
-                  }}
-                  {...commonProps}
-                />
-              )}
-              {tab.kind === "tiff" && (
-                <TiffFaxEditor
-                  ref={(el) => {
-                    editorRefs.current.set(tab.id, el);
-                  }}
-                  {...commonProps}
-                />
-              )}
-              {tab.kind === "image" && (
-                <ImageEditor
-                  ref={(el) => {
-                    editorRefs.current.set(tab.id, el);
-                  }}
-                  {...commonProps}
-                />
-              )}
-              {tab.kind === "docx" && (
-                <WordEditor
-                  ref={(el) => {
-                    editorRefs.current.set(tab.id, el);
-                  }}
-                  {...commonProps}
-                />
-              )}
-              {tab.kind === "xlsx" && (
-                <ExcelEditor
-                  ref={(el) => {
-                    editorRefs.current.set(tab.id, el);
-                  }}
-                  {...commonProps}
-                />
-              )}
+              {splitActive && visible && renderPaneHeader(isRight ? "right" : "left", tab.id)}
+              <div style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0 }}>
+                {tab.kind === "pdf" && (
+                  <PdfEditor
+                    ref={(el) => {
+                      editorRefs.current.set(tab.id, el);
+                    }}
+                    {...commonProps}
+                  />
+                )}
+                {tab.kind === "tiff" && (
+                  <TiffFaxEditor
+                    ref={(el) => {
+                      editorRefs.current.set(tab.id, el);
+                    }}
+                    {...commonProps}
+                  />
+                )}
+                {tab.kind === "image" && (
+                  <ImageEditor
+                    ref={(el) => {
+                      editorRefs.current.set(tab.id, el);
+                    }}
+                    {...commonProps}
+                  />
+                )}
+                {tab.kind === "docx" && (
+                  <WordEditor
+                    ref={(el) => {
+                      editorRefs.current.set(tab.id, el);
+                    }}
+                    {...commonProps}
+                  />
+                )}
+                {tab.kind === "xlsx" && (
+                  <ExcelEditor
+                    ref={(el) => {
+                      editorRefs.current.set(tab.id, el);
+                    }}
+                    {...commonProps}
+                  />
+                )}
+                {tab.kind === "text" && (
+                  <TextEditor
+                    ref={(el) => {
+                      editorRefs.current.set(tab.id, el);
+                    }}
+                    {...commonProps}
+                  />
+                )}
+              </div>
             </div>
           );
         })}
+
+        {/* Draggable Split Resizer */}
+        {splitActive && activeTab && (
+          <div
+            className="split-resizer"
+            style={{ order: 2 }}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              draggingSplitRef.current = true;
+            }}
+            onDoubleClick={() => setSplitRatio(50)}
+            title="Drag to resize panes • Double-click to reset 50/50"
+          />
+        )}
+
+        {/* Right Pane Picker when Split View is open with no second tab selected yet */}
+        {splitActive && activeTab && (!splitTabId || splitTabId === activeTabId) && (
+          <div
+            className="split-empty-pane"
+            style={{ order: 3, flex: "1 1 0", display: "flex", flexDirection: "column", minWidth: 0 }}
+            onMouseDown={() => setFocusedPane("right")}
+          >
+            {renderPaneHeader("right", null)}
+            <div className="split-empty-body">
+              <Columns2 size={28} color="var(--accent)" />
+              <div style={{ fontSize: 15, fontWeight: 700 }}>Open a second document side-by-side</div>
+              <div style={{ fontSize: 12.5, color: "var(--text-secondary)", maxWidth: 320, textAlign: "center" }}>
+                Compare two PDFs, view an invoice while editing a spreadsheet, or take notes right beside your document.
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center", marginTop: 6 }}>
+                <button
+                  className="icon-btn primary"
+                  onClick={() => {
+                    setFocusedPane("right");
+                    handleBrowseOpen();
+                  }}
+                >
+                  <FolderOpen size={14} /> Open File Here
+                </button>
+                <button
+                  className="icon-btn"
+                  onClick={() => {
+                    setFocusedPane("right");
+                    handleNewWordDoc();
+                  }}
+                >
+                  <FileText size={14} /> New Word
+                </button>
+                <button
+                  className="icon-btn"
+                  onClick={() => {
+                    setFocusedPane("right");
+                    handleNewSpreadsheet();
+                  }}
+                >
+                  <FileSpreadsheet size={14} /> New Sheet
+                </button>
+                <button
+                  className="icon-btn"
+                  onClick={() => {
+                    setFocusedPane("right");
+                    handleNewTextDoc();
+                  }}
+                >
+                  <FileCode2 size={14} /> New Note
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </main>
 
       {isDragging && (
@@ -542,6 +982,39 @@ export default function App() {
           onRecheck={() => runUpdateCheck(false)}
           onInstall={handleInstallUpdate}
           onOpenReleasePage={openExternalUrl}
+        />
+      )}
+
+      {pendingCloseTab && (
+        <ConfirmModal
+          title="Save changes before closing?"
+          message={`"${pendingCloseTab.title}" has unsaved changes. If you close without saving, your edits will be lost.`}
+          saveLabel="Save & Close"
+          discardLabel="Discard"
+          busy={savingBeforeClose}
+          onSave={handleSaveAndCloseTab}
+          onDiscard={() => {
+            forceCloseTab(pendingCloseTab.id);
+            setPendingCloseTabId(null);
+          }}
+          onCancel={() => setPendingCloseTabId(null)}
+        />
+      )}
+
+      {pendingAppExit && (
+        <ConfirmModal
+          title="Unsaved documents"
+          message={`You have ${dirtyTabs.length} unsaved document(s). Save before exiting SnappyPDF?`}
+          fileList={dirtyTabs.map((t) => t.title)}
+          saveLabel="Save All & Exit"
+          discardLabel="Discard & Exit"
+          busy={savingBeforeClose}
+          onSave={handleSaveAllAndExit}
+          onDiscard={() => {
+            setPendingAppExit(false);
+            forceCloseWindow();
+          }}
+          onCancel={() => setPendingAppExit(false)}
         />
       )}
 

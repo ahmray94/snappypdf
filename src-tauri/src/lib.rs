@@ -93,7 +93,7 @@ fn get_startup_files() -> Vec<String> {
 fn list_supported_files_in_dir(dir: String) -> Result<Vec<String>, String> {
     let supported = [
         "pdf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "gif", "docx", "xlsx", "xls",
-        "csv",
+        "csv", "txt", "md", "markdown", "rtf", "json", "log",
     ];
     let mut files = Vec::new();
     let entries =
@@ -168,8 +168,16 @@ fn download_and_install_update(
     installer_url: String,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
+    let expected_prefix = format!("https://github.com/{}/releases/download/", GITHUB_REPO);
+    let lower_url = installer_url.to_lowercase();
+    if !installer_url.starts_with(&expected_prefix)
+        || !(lower_url.ends_with(".exe") || lower_url.ends_with(".msi"))
+    {
+        return Err("Blocked untrusted update URL.".to_string());
+    }
+
     let bytes = winhttp_get(&installer_url)?;
-    let is_msi = installer_url.to_lowercase().ends_with(".msi");
+    let is_msi = lower_url.ends_with(".msi");
     let file_name = if is_msi {
         "SnappyPDF_Update.msi"
     } else {
@@ -249,7 +257,7 @@ fn winhttp_get(url: &str) -> Result<Vec<u8>, String> {
         let is_https = comps.nScheme == WINHTTP_INTERNET_SCHEME(2); // INTERNET_SCHEME_HTTPS
         let port = comps.nPort;
 
-        let ua = HSTRING::from("SnappyPDF-Updater/0.5");
+        let ua = HSTRING::from("SnappyPDF-Updater/0.6");
         let h_session = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,

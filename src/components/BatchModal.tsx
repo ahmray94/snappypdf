@@ -31,8 +31,9 @@ import {
   renderFaxPageToCanvas,
 } from "../utils/tiffIO";
 import { docxBytesToHtml } from "../utils/docxIO";
-import { evaluateSheetCell, xlsxBytesToSheets } from "../utils/xlsxIO";
-import { sheetsToPdfBytes, wordHtmlToPdfBytes } from "../utils/pdfExport";
+import { evaluateAndFormatSheetCell, xlsxBytesToSheets } from "../utils/xlsxIO";
+import { plainTextToPdfBytes, sheetsToPdfBytes, wordHtmlToPdfBytes } from "../utils/pdfExport";
+import { decodeTextBytes, markdownToHtml } from "../utils/textIO";
 
 interface BatchItem {
   id: string;
@@ -77,7 +78,17 @@ async function convertSingleItemToPdfBytes(item: BatchItem): Promise<Uint8Array>
   if (item.kind === "xlsx") {
     const sheets = xlsxBytesToSheets(bytes, getExtension(item.name) === "csv");
     const base = item.name.replace(/\.(xlsx|xls|csv)$/i, "");
-    return await sheetsToPdfBytes(sheets, base, evaluateSheetCell);
+    return await sheetsToPdfBytes(sheets, base, evaluateAndFormatSheetCell);
+  }
+
+  if (item.kind === "text") {
+    const text = decodeTextBytes(bytes, item.name);
+    const ext = getExtension(item.name);
+    const base = item.name.replace(/\.[^.]+$/, "");
+    if (ext === "md" || ext === "markdown") {
+      return await wordHtmlToPdfBytes(markdownToHtml(text), base);
+    }
+    return await plainTextToPdfBytes(text, base, ext === "json" || ext === "log");
   }
 
   throw new Error(`Unsupported file: ${item.name}`);

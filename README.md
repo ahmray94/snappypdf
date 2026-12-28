@@ -1,6 +1,6 @@
 # SnappyPDF
 
-A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, **Multi-Page TIFF / Fax**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, and **Images** — built with **Tauri v2 (Rust + React/TypeScript)**.
+A fast, lightweight, clutter-free Windows desktop all-in-one viewer & editor for **PDF**, **Multi-Page TIFF / Fax**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, **Notes / Markdown / RTF / JSON**, and **Images** — built with **Tauri v2 (Rust + React/TypeScript)**.
 
 > Tiny standalone Windows installer (~2.2 MB) and portable `.exe` (~4.4 MB) with zero Python or runtime dependencies required on Windows 10/11.
 
@@ -8,8 +8,9 @@ A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, *
 
 ## Features
 
-### Clutter-Free Workspace
-- Minimal multi-tab interface with drag-and-drop file opening and Recent Files
+### Clutter-Free All-in-One Workspace
+- Minimal multi-tab interface with drag-and-drop file opening, Recent Files, and **Unsaved Changes Protection** on tab close and app exit
+- **Side-by-Side Split View** with draggable divider — view a PDF invoice on the left while editing Excel, Word, or Notes on the right
 - Compact **floating contextual pill toolbar** — only reveals color, stroke, and font controls for the active tool
 - Light & Dark themes
 - Native Windows file dialogs, file associations, and printing (`Ctrl+P`)
@@ -17,13 +18,13 @@ A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, *
 ### PDF Viewer & Editor
 - Crisp high-DPI rendering, `Ctrl+Scroll` smooth zoom, Fit Width / Fit Page, native **text selection & copy (`Ctrl+C`)**, and full-text search (`Ctrl+F`)
 - **Draw & Annotate:** Freehand Pen (`P`) with bezier curve smoothing, Highlighter (`M`), Rectangle, Ellipse, Arrow, Line, and swipe-to-erase (`X`) with high-contrast dark-outlined cursors
-- **Add & Edit Text:** Click anywhere to place styled text boxes (`T`) with an inline floating formatting bar, **Click-to-Edit Existing PDF Text (`E`)** (click any existing text line to edit in place or drag to whiteout), and **Redact (`R`)** for permanent blackout boxes
+- **Add & Edit Text:** Click anywhere to place styled text boxes (`T`) that **auto-expand horizontally on a single line** as you type (with inline formatting bar), **Click-to-Edit Existing PDF Text (`E`)** (click any existing text line to edit in place or drag to whiteout), and **Redact (`R`)** for permanent blackout boxes
 - **Fillable PDF Forms:** Click directly into interactive AcroForm fields (text inputs, checkboxes, radio buttons, dropdowns), fill them out, and save editable or flattened PDFs
 - **Built-In Offline Windows OCR:** Native `Windows.Media.Ocr` integration (zero extra installer bloat!) to extract copyable text or create searchable PDFs from scanned PDFs, TIFF faxes, and images
 - **Two-Page Facing View:** Book / spread reading mode with optional standalone cover page
 - **Cryptographic Digital Certificate Signing (PFX / PKCS#7):** Sign PDFs with any `.pfx` / `.p12` certificate (or generate a self-signed 2048-bit RSA `.pfx` certificate right inside SnappyPDF), embed a real `adbe.pkcs7.detached` SHA-256 signature + optional visual seal, and verify signed PDFs automatically on open
 - **Built-In GitHub Auto-Updater:** Automatically checks GitHub Releases for newer versions and downloads/launches the Windows installer in one click
-- **Sign & Stamp:** Draw or type reusable signatures, one-click **Quick Stamps** (`APPROVED`, `PAID`, `CONFIDENTIAL`, `DRAFT`, `RECEIVED + Date`, custom stamps), and insert PNG/JPG image stamps
+- **Sign & Stamp:** Draw or type reusable signatures, **one-click top-toolbar Checklist Stamps** (`[✓]` Check Box, `[✗]` X Box for rapid checklist marking, and `IN PROGRESS`), **Quick Stamps** (`APPROVED`, `PAID`, `CONFIDENTIAL`, `DRAFT`, `RECEIVED + Date`, custom stamps), and insert PNG/JPG image stamps
 - **Watermarks & Page Numbers:** Add diagonal/horizontal watermarks and automatic `Page X of Y` headers/footers across all pages (with cover-page skip)
 - **Compress & Password Protect:** One-click **Compress PDF** (Email / Balanced / High Quality presets) and **128-bit Password Protect** (with print/copy/edit permissions + unlock prompt when opening encrypted PDFs)
 - **Page Organizer & Bookmarks (`Ctrl+B`):** Thumbnail sidebar + **PDF Bookmarks / Outline** table of contents, drag-to-reorder thumbnails, `Ctrl+Click` / `Shift+Click` multi-page selection, rotate single or all pages 90°, **Split by Page Range** (`1-3, 4-10, 11-15` or every N pages), **Merge PDFs**, and **Extract Pages**
@@ -43,15 +44,21 @@ A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, *
 - Annotate with the same drawing, text, shapes, and signature tools
 - Save edited images or **Convert to PDF** in one click
 
-### Word (`.docx`) Quick Editor & PDF Converter
-- Opens `.docx` files into a clean, distraction-free paper editor
-- Headings, bold/italic/underline, alignment, lists, and tables
-- Save back to `.docx` or **Convert to PDF** in one click
+### Word (`.docx`) Rich Editor & PDF Converter
+- Opens `.docx` files (including embedded images) into a clean paper editor
+- Font family & size, text & highlight colors, bold/italic/underline/strikethrough, headings, quotes, alignment (left/center/right/justify), bullet & numbered lists, hyperlinks, page breaks, and direct image insert / clipboard paste (`Ctrl+V`)
+- Full table editing (add/delete rows & columns, remove table) and **Find & Replace (`Ctrl+F`)**
+- Preserves styling, alignment, colors, links, tables, and images when saving back to `.docx` or **Converting to PDF** in one click
 
-### Excel (`.xlsx`, `.xls`, `.csv`) Quick Editor & PDF Converter
-- Multi-sheet spreadsheet grid with formula bar (`=SUM`, `=AVERAGE`, `=MIN`, `=MAX`, `=COUNT`, arithmetic)
-- Insert/delete rows & columns, add sheets, sort columns, quick row filter
-- Save back to `.xlsx` / `.csv` or **Convert to PDF** in one click
+### Excel (`.xlsx`, `.xls`, `.csv`) Full Spreadsheet Editor & PDF Converter
+- Preserves existing formulas on open & save with an expanded formula engine (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `MEDIAN`, `IF`, `AND`, `OR`, `SUMIF`, `COUNTIF`, `ROUND`, `ABS`, `SQRT`, `POWER`, `CONCAT`, `UPPER`, `LOWER`, `LEFT`, `RIGHT`, `TRIM`, `LEN`, `TODAY`, `NOW`, plus nested arithmetic)
+- Multi-cell range selection with live **Count / Sum / Avg** status stats, arrow-key navigation, **Undo / Redo (`Ctrl+Z` / `Ctrl+Y`)**, and **Copy / Cut / Paste (`Ctrl+C` / `Ctrl+X` / `Ctrl+V`)** TSV ranges directly with Microsoft Excel
+- Cell formatting (bold, italic, text & fill colors, alignment, Currency `$` / Percent `%` / Number formats), **resizable & auto-fit columns**, **Freeze Header Row**, Find & Replace (`Ctrl+F`), sort, filter, and sheet rename/duplicate/delete
+- Save back to `.xlsx` / `.csv` or **Convert to PDF** (preserving styles and column widths) in one click
+
+### Notes, Markdown, RTF & Code Editor (`.txt`, `.md`, `.rtf`, `.json`, `.log`)
+- Replaces Notepad/WordPad in the same tabbed workspace — opens and saves `.txt`, `.md`, `.rtf`, `.json`, `.log`, and common text/config files
+- Live **Markdown Split Preview**, one-click **JSON Format / Minify & Validator**, Find & Replace (`Ctrl+F`), line numbers, word wrap, monospace toggle, and **Convert to PDF** in one click
 
 ---
 
@@ -63,7 +70,7 @@ A fast, lightweight, clutter-free Windows desktop viewer & editor for **PDF**, *
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |
 | `Ctrl+P` | Print |
 | `Ctrl+W` | Close active tab |
-| `Ctrl+F` | Find text in PDF |
+| `Ctrl+F` | Find / Find & Replace in PDF, Word, Excel, or Text |
 | `Ctrl+B` | Toggle PDF page organizer sidebar |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
 | `V` / `H` | Select tool / Hand (Pan) tool |

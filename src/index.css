@@ -197,6 +197,22 @@ textarea {
 .tab-kind-pill.image { background: rgba(139, 92, 246, 0.14); color: #8b5cf6; }
 .tab-kind-pill.docx { background: rgba(37, 99, 235, 0.14); color: #2563eb; }
 .tab-kind-pill.xlsx { background: rgba(22, 163, 74, 0.14); color: #16a34a; }
+.tab-kind-pill.text { background: rgba(13, 148, 136, 0.14); color: #0d9488; }
+
+.doc-tab.split-visible {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+.split-badge {
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
 
 .tab-title {
   overflow: hidden;
@@ -346,12 +362,17 @@ textarea {
 
 .quick-actions-grid {
   width: 100%;
-  max-width: 680px;
+  max-width: 780px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 10px;
 }
-@media (max-width: 680px) {
+@media (max-width: 820px) {
+  .quick-actions-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+@media (max-width: 560px) {
   .quick-actions-grid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -750,6 +771,40 @@ textarea {
   background: #f3f4f6;
   font-weight: 600;
 }
+.word-paper blockquote {
+  border-left: 3px solid var(--accent);
+  margin: 10px 0;
+  padding: 4px 14px;
+  color: #4b5563;
+  font-style: italic;
+  background: #f9fafb;
+}
+.word-paper img {
+  max-width: 100%;
+  height: auto;
+  display: inline-block;
+  margin: 6px 0;
+}
+.word-paper hr.word-page-break {
+  border: none;
+  border-top: 2px dashed #cbd5e1;
+  margin: 24px 0;
+  position: relative;
+}
+.word-paper hr.word-page-break::after {
+  content: "Page Break";
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #fff;
+  padding: 0 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
 
 /* Excel Editor */
 .excel-formula-bar {
@@ -838,6 +893,31 @@ textarea {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
   z-index: 2;
+}
+.excel-table td.in-range {
+  background: var(--accent-soft) !important;
+}
+.col-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 5px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 6;
+}
+.col-resize-handle:hover {
+  background: var(--accent);
+}
+.excel-frozen-row td,
+.excel-frozen-row th.row-hdr {
+  position: sticky;
+  top: 26px;
+  z-index: 3;
+  border-bottom: 2px solid var(--border-strong);
+}
+.excel-frozen-row th.row-hdr {
+  z-index: 4;
 }
 .excel-cell-display {
   width: 100%;
@@ -1326,6 +1406,178 @@ textarea {
   color: #dc2626;
 }
 
+/* Shared Status Bar for Word & Text Editors */
+.editor-statusbar {
+  height: 28px;
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+/* Text / Markdown / RTF Editor */
+.text-editor-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+.text-editor-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+}
+.text-line-gutter {
+  width: 48px;
+  background: var(--bg-subtle);
+  border-right: 1px solid var(--border);
+  color: var(--text-muted);
+  text-align: right;
+  padding: 16px 8px 16px 4px;
+  overflow: hidden;
+  user-select: none;
+  font-family: "Cascadia Code", "Consolas", "Courier New", monospace;
+  flex-shrink: 0;
+}
+.text-editor-textarea {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  padding: 16px 20px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  line-height: 1.6;
+  user-select: text;
+  overflow-y: auto;
+}
+.markdown-preview-pane {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 24px 32px;
+  border-left: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  line-height: 1.65;
+  font-size: 14.5px;
+  user-select: text;
+}
+.markdown-preview-pane h1 { font-size: 24px; margin: 0 0 12px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+.markdown-preview-pane h2 { font-size: 19px; margin: 16px 0 8px; }
+.markdown-preview-pane h3 { font-size: 16px; margin: 14px 0 6px; }
+.markdown-preview-pane p { margin: 0 0 10px; }
+.markdown-preview-pane ul,
+.markdown-preview-pane ol { padding-left: 24px; margin: 6px 0 12px; }
+.markdown-preview-pane code {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 0.88em;
+}
+.markdown-preview-pane pre {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  overflow-x: auto;
+  margin: 10px 0;
+}
+.markdown-preview-pane pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.markdown-preview-pane blockquote {
+  border-left: 3px solid var(--accent);
+  padding: 4px 12px;
+  margin: 10px 0;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-radius: 0 6px 6px 0;
+}
+.markdown-preview-pane table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 12px 0;
+}
+.markdown-preview-pane th,
+.markdown-preview-pane td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+}
+.markdown-preview-pane th {
+  background: var(--bg-subtle);
+  font-weight: 600;
+}
+.markdown-preview-pane a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.markdown-preview-pane hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+
+/* Side-by-Side Split View */
+.split-pane-header {
+  height: 30px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+  border-top: 2px solid transparent;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.split-pane-header.focused {
+  border-top-color: var(--accent);
+  background: var(--bg-surface);
+}
+.split-pane-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.split-resizer {
+  width: 5px;
+  background: var(--border);
+  cursor: col-resize;
+  flex-shrink: 0;
+  transition: background 0.12s;
+}
+.split-resizer:hover {
+  background: var(--accent);
+}
+.split-empty-pane {
+  background: var(--bg-app);
+}
+.split-empty-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+}
+
 /* Clean native printing */
 @media print {
   .pdf-text-layer {
@@ -1340,6 +1592,9 @@ textarea {
   }
   .topbar,
   .editor-subbar,
+  .editor-statusbar,
+  .split-pane-header,
+  .split-resizer,
   .fax-tools-bar,
   .floating-dock-wrap,
   .pdf-sidebar,

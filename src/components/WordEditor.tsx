@@ -8,25 +8,38 @@ import React, {
 } from "react";
 import {
   AlignCenter,
+  AlignJustify,
   AlignLeft,
   AlignRight,
   Bold,
+  ChevronDown,
+  ChevronUp,
+  Columns3,
   FileOutput,
-  Heading1,
-  Heading2,
+  Highlighter,
+  ImagePlus,
   Italic,
+  Link2,
   List,
   ListOrdered,
+  Palette,
+  Quote,
   Redo2,
+  Rows3,
+  Search,
+  SeparatorHorizontal,
+  Strikethrough,
   Table,
+  Trash2,
   Underline,
   Undo2,
+  X,
 } from "lucide-react";
 import { DocumentTab } from "../types/document";
 import { EditorHandle } from "./PdfEditor";
 import { docxBytesToHtml, htmlToDocxBytes } from "../utils/docxIO";
 import { wordHtmlToPdfBytes } from "../utils/pdfExport";
-import { pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
+import { pickOpenFiles, pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
 
 interface WordEditorProps {
   tab: DocumentTab;
@@ -36,17 +49,95 @@ interface WordEditorProps {
   onNotify: (msg: string) => void;
 }
 
+const FONT_FAMILIES = [
+  { label: "Segoe UI", value: "Segoe UI" },
+  { label: "Arial", value: "Arial" },
+  { label: "Calibri", value: "Calibri" },
+  { label: "Georgia", value: "Georgia" },
+  { label: "Times New Roman", value: "Times New Roman" },
+  { label: "Courier New", value: "Courier New" },
+];
+
+const FONT_SIZES = [
+  { label: "10", px: "12px", cmd: "1" },
+  { label: "11", px: "14px", cmd: "2" },
+  { label: "12", px: "15px", cmd: "3" },
+  { label: "14", px: "18px", cmd: "4" },
+  { label: "18", px: "22px", cmd: "5" },
+  { label: "24", px: "28px", cmd: "6" },
+  { label: "32", px: "36px", cmd: "7" },
+];
+
+function bytesToDataUrl(bytes: Uint8Array, name: string): string {
+  const lower = name.toLowerCase();
+  const mime = lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+    ? "image/jpeg"
+    : lower.endsWith(".gif")
+    ? "image/gif"
+    : lower.endsWith(".webp")
+    ? "image/webp"
+    : "image/png";
+  let binary = "";
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return `data:${mime};base64,${btoa(binary)}`;
+}
+
 export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
   ({ tab, onMarkDirty, onUpdateTabMeta, onOpenNewPdfTab, onNotify }, ref) => {
     const editorRef = useRef<HTMLDivElement>(null);
+    const savedRangeRef = useRef<Range | null>(null);
     const [loading, setLoading] = useState(true);
     const [wordCount, setWordCount] = useState(0);
+    const [charCount, setCharCount] = useState(0);
+    const [inTable, setInTable] = useState(false);
 
-    const updateWordCount = () => {
+    // Formatting states
+    const [fontFamily, setFontFamily] = useState("Segoe UI");
+    const [fontSize, setFontSize] = useState("15px");
+    const [textColor, setTextColor] = useState("#14171f");
+    const [highlightColor, setHighlightColor] = useState("#fef08a");
+
+    // Link popover
+    const [showLinkPop, setShowLinkPop] = useState(false);
+    const [linkUrl, setLinkUrl] = useState("https://");
+
+    // Find & Replace
+    const [showSearch, setShowSearch] = useState(false);
+    const [findQuery, setFindQuery] = useState("");
+    const [replaceQuery, setReplaceQuery] = useState("");
+    const [matchCount, setMatchCount] = useState(0);
+
+    const updateCounts = useCallback(() => {
       const text = editorRef.current?.innerText || "";
-      const words = text.trim() ? text.trim().split(/\s+/).length : 0;
-      setWordCount(words);
-    };
+      const trimmed = text.trim();
+      setWordCount(trimmed ? trimmed.split(/\s+/).length : 0);
+      setCharCount(text.replace(/\r?\n/g, "").length);
+    }, []);
+
+    const detectSelectionContext = useCallback(() => {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || !editorRef.current) {
+        setInTable(false);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      if (editorRef.current.contains(range.commonAncestorContainer)) {
+        savedRangeRef.current = range.cloneRange();
+        let node: Node | null = range.startContainer;
+        let foundTable = false;
+        while (node && node !== editorRef.current) {
+          if (node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).tagName === "TABLE") {
+            foundTable = true;
+            break;
+          }
+          node = node.parentNode;
+        }
+        setInTable(foundTable);
+      }
+    }, []);
 
     useEffect(() => {
       let alive = true;
@@ -55,12 +146,15 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
         try {
           let html = tab.initialHtml;
           if (html === undefined) {
-            html = tab.bytes.length > 0 ? await docxBytesToHtml(tab.bytes) : "<h1>Untitled Document</h1><p>Start typing here...</p>";
+            html =
+              tab.bytes.length > 0
+                ? await docxBytesToHtml(tab.bytes)
+                : "<h1>Untitled Document</h1><p>Start typing here...</p>";
           }
           if (!alive) return;
           if (editorRef.current) {
             editorRef.current.innerHTML = html;
-            updateWordCount();
+            updateCounts();
           }
         } catch (err) {
           onNotify(`Could not open Word file: ${String(err)}`);
@@ -72,19 +166,281 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
       return () => {
         alive = false;
       };
-    }, [tab.id]);
+    }, [tab.id, updateCounts]);
+
+    const restoreSelection = () => {
+      editorRef.current?.focus();
+      if (savedRangeRef.current) {
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(savedRangeRef.current);
+        }
+      }
+    };
 
     const exec = (cmd: string, val?: string) => {
       editorRef.current?.focus();
       document.execCommand(cmd, false, val);
       onMarkDirty(true);
-      updateWordCount();
+      updateCounts();
+      detectSelectionContext();
+    };
+
+    const applyFontSize = (px: string) => {
+      setFontSize(px);
+      restoreSelection();
+      const entry = FONT_SIZES.find((s) => s.px === px);
+      if (!entry) return;
+      document.execCommand("fontSize", false, entry.cmd);
+      // Replace legacy <font size=".."> tags with clean CSS font-size spans
+      if (editorRef.current) {
+        editorRef.current.querySelectorAll("font[size]").forEach((fontEl) => {
+          const span = document.createElement("span");
+          const szAttr = fontEl.getAttribute("size");
+          const mapped = FONT_SIZES.find((f) => f.cmd === szAttr)?.px || px;
+          span.style.fontSize = mapped;
+          while (fontEl.firstChild) span.appendChild(fontEl.firstChild);
+          fontEl.parentNode?.replaceChild(span, fontEl);
+        });
+      }
+      onMarkDirty(true);
+    };
+
+    const applyFontFamily = (family: string) => {
+      setFontFamily(family);
+      restoreSelection();
+      document.execCommand("fontName", false, family);
+      onMarkDirty(true);
+    };
+
+    const applyTextColor = (color: string) => {
+      setTextColor(color);
+      restoreSelection();
+      document.execCommand("foreColor", false, color);
+      onMarkDirty(true);
+    };
+
+    const applyHighlight = (color: string) => {
+      setHighlightColor(color);
+      restoreSelection();
+      document.execCommand("hiliteColor", false, color);
+      onMarkDirty(true);
+    };
+
+    const clearHighlight = () => {
+      restoreSelection();
+      document.execCommand("hiliteColor", false, "transparent");
+      onMarkDirty(true);
     };
 
     const insertQuickTable = () => {
       const html =
         "<table><thead><tr><th>Column 1</th><th>Column 2</th><th>Column 3</th></tr></thead><tbody><tr><td>Cell 1</td><td>Cell 2</td><td>Cell 3</td></tr><tr><td>Cell 4</td><td>Cell 5</td><td>Cell 6</td></tr></tbody></table><p><br/></p>";
       exec("insertHTML", html);
+    };
+
+    const findCurrentCell = (): { table: HTMLTableElement; row: HTMLTableRowElement; cellIndex: number } | null => {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || !editorRef.current) return null;
+      let node: Node | null = sel.getRangeAt(0).startContainer;
+      let cell: HTMLTableCellElement | null = null;
+      while (node && node !== editorRef.current) {
+        if (
+          node.nodeType === Node.ELEMENT_NODE &&
+          ((node as HTMLElement).tagName === "TD" || (node as HTMLElement).tagName === "TH")
+        ) {
+          cell = node as HTMLTableCellElement;
+          break;
+        }
+        node = node.parentNode;
+      }
+      if (!cell) return null;
+      const row = cell.closest("tr");
+      const table = cell.closest("table");
+      if (!row || !table) return null;
+      return { table, row, cellIndex: cell.cellIndex };
+    };
+
+    const tableAddRow = () => {
+      const ctx = findCurrentCell();
+      if (!ctx) return;
+      const colCount = ctx.row.cells.length || 3;
+      const newRow = document.createElement("tr");
+      for (let i = 0; i < colCount; i++) {
+        const td = document.createElement("td");
+        td.innerHTML = "<br/>";
+        newRow.appendChild(td);
+      }
+      ctx.row.parentNode?.insertBefore(newRow, ctx.row.nextSibling);
+      onMarkDirty(true);
+    };
+
+    const tableDeleteRow = () => {
+      const ctx = findCurrentCell();
+      if (!ctx) return;
+      if (ctx.table.rows.length <= 1) {
+        ctx.table.remove();
+        setInTable(false);
+      } else {
+        ctx.row.remove();
+      }
+      onMarkDirty(true);
+    };
+
+    const tableAddCol = () => {
+      const ctx = findCurrentCell();
+      if (!ctx) return;
+      Array.from(ctx.table.rows).forEach((r) => {
+        const isHeaderRow = r.parentElement?.tagName === "THEAD";
+        const cell = document.createElement(isHeaderRow ? "th" : "td");
+        cell.textContent = isHeaderRow ? "Column" : "";
+        const refCell = r.cells[ctx.cellIndex + 1] || null;
+        r.insertBefore(cell, refCell);
+      });
+      onMarkDirty(true);
+    };
+
+    const tableDeleteCol = () => {
+      const ctx = findCurrentCell();
+      if (!ctx) return;
+      if (ctx.row.cells.length <= 1) {
+        ctx.table.remove();
+        setInTable(false);
+      } else {
+        Array.from(ctx.table.rows).forEach((r) => {
+          if (r.cells[ctx.cellIndex]) r.deleteCell(ctx.cellIndex);
+        });
+      }
+      onMarkDirty(true);
+    };
+
+    const tableDeleteWhole = () => {
+      const ctx = findCurrentCell();
+      if (!ctx) return;
+      ctx.table.remove();
+      setInTable(false);
+      onMarkDirty(true);
+    };
+
+    const handleInsertImage = async () => {
+      const picked = await pickOpenFiles(false, "image");
+      if (!picked[0]) return;
+      const file = picked[0];
+      if (/\.tiff?$/i.test(file.name)) {
+        onNotify("Please use PNG, JPG, GIF, or WebP images inside Word documents.");
+        return;
+      }
+      const dataUrl = bytesToDataUrl(file.bytes, file.name);
+      restoreSelection();
+      exec("insertHTML", `<p><img src="${dataUrl}" style="max-width:100%;height:auto;border-radius:4px;" /></p>`);
+    };
+
+    const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgItem = items.find((it) => it.type.startsWith("image/"));
+      if (imgItem) {
+        e.preventDefault();
+        const file = imgItem.getAsFile();
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") {
+            exec("insertHTML", `<img src="${reader.result}" style="max-width:100%;height:auto;border-radius:4px;" />`);
+          }
+        };
+        reader.readAsDataURL(file);
+      }
+    };
+
+    const handleInsertLink = () => {
+      const url = linkUrl.trim();
+      if (!url) return;
+      if (!/^(https?:\/\/|mailto:)/i.test(url)) {
+        onNotify("Links must start with https://, http://, or mailto:");
+        return;
+      }
+      const safeHref = url.replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      restoreSelection();
+      const sel = window.getSelection();
+      if (sel && sel.toString().trim()) {
+        exec("createLink", url);
+      } else {
+        exec("insertHTML", `<a href="${safeHref}" target="_blank" rel="noopener noreferrer">${safeHref}</a>`);
+      }
+      setShowLinkPop(false);
+      setLinkUrl("https://");
+    };
+
+    const insertPageBreak = () => {
+      exec("insertHTML", `<hr class="word-page-break" /><p><br/></p>`);
+    };
+
+    // Find & Replace helpers
+    useEffect(() => {
+      if (!showSearch || !findQuery.trim() || !editorRef.current) {
+        setMatchCount(0);
+        return;
+      }
+      const text = editorRef.current.innerText || "";
+      const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const matches = text.match(new RegExp(escaped, "gi"));
+      setMatchCount(matches ? matches.length : 0);
+    }, [showSearch, findQuery, wordCount]);
+
+    const handleFindStep = (backwards = false) => {
+      if (!findQuery.trim()) return;
+      // Browser native window.find moves selection cleanly inside contentEditable
+      const w = window as unknown as {
+        find?: (
+          str: string,
+          caseSensitive?: boolean,
+          backwards?: boolean,
+          wrapAround?: boolean
+        ) => boolean;
+      };
+      w.find?.(findQuery, false, backwards, true);
+    };
+
+    const handleReplaceOne = () => {
+      if (!findQuery.trim()) return;
+      const sel = window.getSelection();
+      if (sel && sel.toString().toLowerCase() === findQuery.toLowerCase()) {
+        exec("insertText", replaceQuery);
+        handleFindStep(false);
+      } else {
+        handleFindStep(false);
+      }
+    };
+
+    const handleReplaceAll = () => {
+      if (!findQuery.trim() || !editorRef.current) return;
+      const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const regex = new RegExp(escaped, "gi");
+      let count = 0;
+      const walker = document.createTreeWalker(editorRef.current, NodeFilter.SHOW_TEXT);
+      const nodes: Text[] = [];
+      let cur = walker.nextNode();
+      while (cur) {
+        nodes.push(cur as Text);
+        cur = walker.nextNode();
+      }
+      for (const tNode of nodes) {
+        if (tNode.nodeValue && regex.test(tNode.nodeValue)) {
+          regex.lastIndex = 0;
+          tNode.nodeValue = tNode.nodeValue.replace(regex, () => {
+            count++;
+            return replaceQuery;
+          });
+        }
+      }
+      if (count > 0) {
+        onMarkDirty(true);
+        updateCounts();
+        onNotify(`Replaced ${count} occurrence(s)`);
+      } else {
+        onNotify("No matches found");
+      }
     };
 
     const handleSave = useCallback(
@@ -127,71 +483,282 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
         save: handleSave,
         exportPdf: handleExportPdf,
         print: () => window.print(),
+        toggleSearch: () => setShowSearch((s) => !s),
       }),
       [handleSave, handleExportPdf]
     );
 
+    const estPages = Math.max(1, Math.ceil(wordCount / 380));
+
     return (
       <div className="editor-shell">
-        <div className="editor-subbar">
-          <div className="subbar-group">
-            <button className="icon-btn" onClick={() => exec("undo")} title="Undo">
-              <Undo2 size={15} />
+        <div className="editor-subbar" style={{ overflowX: "auto", flexWrap: "nowrap" }}>
+          <div className="subbar-group" style={{ flexShrink: 0 }}>
+            <button className="icon-btn" onClick={() => exec("undo")} title="Undo (Ctrl+Z)">
+              <Undo2 size={14} />
             </button>
-            <button className="icon-btn" onClick={() => exec("redo")} title="Redo">
-              <Redo2 size={15} />
+            <button className="icon-btn" onClick={() => exec("redo")} title="Redo (Ctrl+Y)">
+              <Redo2 size={14} />
             </button>
             <div className="divider-v" />
-            <button className="icon-btn" onClick={() => exec("formatBlock", "H1")} title="Heading 1">
-              <Heading1 size={15} />
-            </button>
-            <button className="icon-btn" onClick={() => exec("formatBlock", "H2")} title="Heading 2">
-              <Heading2 size={15} />
-            </button>
-            <button className="icon-btn" onClick={() => exec("formatBlock", "P")} title="Normal Paragraph" style={{ fontSize: 12 }}>
-              P
-            </button>
+
+            <select
+              className="subbar-select"
+              defaultValue="P"
+              onChange={(e) => {
+                exec("formatBlock", e.target.value);
+              }}
+              title="Paragraph Style"
+              style={{ width: 96 }}
+            >
+              <option value="P">Normal</option>
+              <option value="H1">Heading 1</option>
+              <option value="H2">Heading 2</option>
+              <option value="H3">Heading 3</option>
+              <option value="BLOCKQUOTE">Quote</option>
+            </select>
+
+            <select
+              className="subbar-select"
+              value={fontFamily}
+              onChange={(e) => applyFontFamily(e.target.value)}
+              title="Font Family"
+              style={{ width: 112 }}
+            >
+              {FONT_FAMILIES.map((f) => (
+                <option key={f.value} value={f.value}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              className="subbar-select"
+              value={fontSize}
+              onChange={(e) => applyFontSize(e.target.value)}
+              title="Font Size"
+              style={{ width: 56 }}
+            >
+              {FONT_SIZES.map((s) => (
+                <option key={s.px} value={s.px}>
+                  {s.label}
+                </option>
+              ))}
+            </select>
+
             <div className="divider-v" />
             <button className="icon-btn" onClick={() => exec("bold")} title="Bold (Ctrl+B)">
-              <Bold size={15} />
+              <Bold size={14} />
             </button>
             <button className="icon-btn" onClick={() => exec("italic")} title="Italic (Ctrl+I)">
-              <Italic size={15} />
+              <Italic size={14} />
             </button>
             <button className="icon-btn" onClick={() => exec("underline")} title="Underline (Ctrl+U)">
-              <Underline size={15} />
+              <Underline size={14} />
             </button>
-            <div className="divider-v" />
-            <button className="icon-btn" onClick={() => exec("insertUnorderedList")} title="Bullet List">
-              <List size={15} />
+            <button className="icon-btn" onClick={() => exec("strikeThrough")} title="Strikethrough">
+              <Strikethrough size={14} />
             </button>
-            <button className="icon-btn" onClick={() => exec("insertOrderedList")} title="Numbered List">
-              <ListOrdered size={15} />
+
+            <label className="icon-btn" title="Text Color" style={{ position: "relative", padding: "0 6px" }}>
+              <Palette size={14} style={{ color: textColor }} />
+              <input
+                type="color"
+                value={textColor}
+                onChange={(e) => applyTextColor(e.target.value)}
+                style={{ position: "absolute", opacity: 0, inset: 0, cursor: "pointer" }}
+              />
+            </label>
+
+            <label className="icon-btn" title="Highlight Color" style={{ position: "relative", padding: "0 6px" }}>
+              <Highlighter size={14} />
+              <span
+                style={{
+                  position: "absolute",
+                  bottom: 4,
+                  left: 7,
+                  right: 7,
+                  height: 3,
+                  borderRadius: 2,
+                  background: highlightColor,
+                }}
+              />
+              <input
+                type="color"
+                value={highlightColor}
+                onChange={(e) => applyHighlight(e.target.value)}
+                style={{ position: "absolute", opacity: 0, inset: 0, cursor: "pointer" }}
+              />
+            </label>
+            <button
+              className="mini-icon-btn"
+              onClick={clearHighlight}
+              title="Clear Highlight"
+              style={{ fontSize: 10, fontWeight: 700 }}
+            >
+              ×
             </button>
+
             <div className="divider-v" />
             <button className="icon-btn" onClick={() => exec("justifyLeft")} title="Align Left">
-              <AlignLeft size={15} />
+              <AlignLeft size={14} />
             </button>
             <button className="icon-btn" onClick={() => exec("justifyCenter")} title="Align Center">
-              <AlignCenter size={15} />
+              <AlignCenter size={14} />
             </button>
             <button className="icon-btn" onClick={() => exec("justifyRight")} title="Align Right">
-              <AlignRight size={15} />
+              <AlignRight size={14} />
             </button>
+            <button className="icon-btn" onClick={() => exec("justifyFull")} title="Justify">
+              <AlignJustify size={14} />
+            </button>
+
             <div className="divider-v" />
+            <button className="icon-btn" onClick={() => exec("insertUnorderedList")} title="Bullet List">
+              <List size={14} />
+            </button>
+            <button className="icon-btn" onClick={() => exec("insertOrderedList")} title="Numbered List">
+              <ListOrdered size={14} />
+            </button>
+            <button className="icon-btn" onClick={() => exec("formatBlock", "BLOCKQUOTE")} title="Quote Block">
+              <Quote size={14} />
+            </button>
+
+            <div className="divider-v" />
+            <button className="icon-btn" onClick={handleInsertImage} title="Insert Image (or Ctrl+V paste)">
+              <ImagePlus size={14} />
+            </button>
+            <button
+              className={`icon-btn ${showLinkPop ? "active" : ""}`}
+              onClick={() => setShowLinkPop((s) => !s)}
+              title="Insert Hyperlink"
+            >
+              <Link2 size={14} />
+            </button>
             <button className="icon-btn" onClick={insertQuickTable} title="Insert Table">
-              <Table size={15} /> Table
+              <Table size={14} />
+            </button>
+            <button className="icon-btn" onClick={insertPageBreak} title="Insert Page Break">
+              <SeparatorHorizontal size={14} />
             </button>
           </div>
 
-          <div className="subbar-group">
-            <span style={{ color: "var(--text-muted)", fontSize: 12 }}>{wordCount} words</span>
-            <div className="divider-v" />
+          <div className="subbar-group" style={{ flexShrink: 0 }}>
+            <button
+              className={`icon-btn ${showSearch ? "active" : ""}`}
+              onClick={() => setShowSearch((s) => !s)}
+              title="Find & Replace (Ctrl+F)"
+            >
+              <Search size={14} />
+            </button>
             <button className="icon-btn primary" style={{ height: 28 }} onClick={handleExportPdf}>
-              <FileOutput size={14} /> Convert to PDF
+              <FileOutput size={14} /> PDF
             </button>
           </div>
         </div>
+
+        {/* Contextual Table Ribbon (only appears when cursor is inside a table) */}
+        {inTable && (
+          <div className="fax-tools-bar" style={{ padding: "4px 12px" }}>
+            <span style={{ fontWeight: 700, color: "var(--accent)", fontSize: 11.5 }}>Table Tools:</span>
+            <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={tableAddRow}>
+              <Rows3 size={13} /> + Row
+            </button>
+            <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={tableDeleteRow}>
+              <Trash2 size={12} /> Del Row
+            </button>
+            <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={tableAddCol}>
+              <Columns3 size={13} /> + Col
+            </button>
+            <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={tableDeleteCol}>
+              <Trash2 size={12} /> Del Col
+            </button>
+            <div className="divider-v" />
+            <button
+              className="icon-btn"
+              style={{ height: 26, fontSize: 11.5, color: "#ef4444" }}
+              onClick={tableDeleteWhole}
+            >
+              <Trash2 size={12} /> Remove Table
+            </button>
+          </div>
+        )}
+
+        {/* Insert Link Popover */}
+        {showLinkPop && (
+          <div className="search-popover" style={{ right: 16, top: 48 }}>
+            <Link2 size={14} color="var(--accent)" />
+            <input
+              autoFocus
+              type="url"
+              placeholder="https://example.com"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleInsertLink();
+                if (e.key === "Escape") setShowLinkPop(false);
+              }}
+              style={{ width: 220, userSelect: "text" }}
+            />
+            <button className="icon-btn primary" style={{ height: 26, fontSize: 11.5 }} onClick={handleInsertLink}>
+              Insert
+            </button>
+            <button className="mini-icon-btn" onClick={() => setShowLinkPop(false)}>
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {/* Find & Replace Popover */}
+        {showSearch && (
+          <div
+            className="search-popover"
+            style={{ flexDirection: "column", alignItems: "stretch", gap: 6, width: 320 }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <input
+                autoFocus
+                placeholder="Find..."
+                value={findQuery}
+                onChange={(e) => setFindQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleFindStep(e.shiftKey);
+                  if (e.key === "Escape") setShowSearch(false);
+                }}
+                style={{ flex: 1, userSelect: "text" }}
+              />
+              <span style={{ fontSize: 11, color: "var(--text-muted)", minWidth: 32, textAlign: "center" }}>
+                {matchCount}
+              </span>
+              <button className="mini-icon-btn" onClick={() => handleFindStep(true)} title="Previous">
+                <ChevronUp size={14} />
+              </button>
+              <button className="mini-icon-btn" onClick={() => handleFindStep(false)} title="Next">
+                <ChevronDown size={14} />
+              </button>
+              <button className="mini-icon-btn" onClick={() => setShowSearch(false)} title="Close">
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <input
+                placeholder="Replace with..."
+                value={replaceQuery}
+                onChange={(e) => setReplaceQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleReplaceOne();
+                }}
+                style={{ flex: 1, userSelect: "text" }}
+              />
+              <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={handleReplaceOne}>
+                Replace
+              </button>
+              <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={handleReplaceAll}>
+                All
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="word-viewport">
           {loading && (
@@ -204,11 +771,25 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
             className="word-paper"
             contentEditable
             suppressContentEditableWarning
+            onPaste={handlePaste}
+            onMouseUp={detectSelectionContext}
+            onKeyUp={detectSelectionContext}
             onInput={() => {
               onMarkDirty(true);
-              updateWordCount();
+              updateCounts();
             }}
           />
+        </div>
+
+        {/* Clean Status Bar */}
+        <div className="editor-statusbar">
+          <span>
+            {wordCount.toLocaleString()} words &nbsp;•&nbsp; {charCount.toLocaleString()} chars &nbsp;•&nbsp; ~
+            {estPages} {estPages === 1 ? "page" : "pages"}
+          </span>
+          <span style={{ color: "var(--text-muted)" }}>
+            Tip: Paste images directly (Ctrl+V) • Ctrl+F Find &amp; Replace
+          </span>
         </div>
       </div>
     );

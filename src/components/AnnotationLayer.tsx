@@ -5,6 +5,7 @@ import {
   FontFamily,
   Point,
   ShapeAnnotation,
+  StampPlacementMeta,
   TextAnnotation,
   ToolStyle,
   ToolType,
@@ -22,6 +23,7 @@ interface AnnotationLayerProps {
   selectedId: string | null;
   forceEditId?: string | null;
   pendingStampUrl: string | null;
+  pendingStampMeta?: StampPlacementMeta | null;
   onSelect: (id: string | null) => void;
   onAdd: (ann: Annotation) => void;
   onUpdate: (id: string, patch: Partial<Annotation>, recordHistory?: boolean) => void;
@@ -74,6 +76,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   selectedId,
   forceEditId,
   pendingStampUrl,
+  pendingStampMeta,
   onSelect,
   onAdd,
   onUpdate,
@@ -81,7 +84,54 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   onSwitchTool,
 }) => {
   const layerRef = useRef<HTMLDivElement>(null);
+  const measureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [draftPoints, setDraftPoints] = useState<Point[] | null>(null);
+
+  const measureTextBoxDimensions = (
+    text: string,
+    fontSizePt: number,
+    fontFamily: FontFamily,
+    bold: boolean,
+    italic: boolean,
+    xNorm: number
+  ): { width: number; height: number; wraps: boolean } => {
+    const fontSizePx = Math.max(8, fontSizePt * scale);
+    const lines = (text || "").split(/\r?\n/);
+    if (!measureCanvasRef.current) {
+      measureCanvasRef.current = document.createElement("canvas");
+    }
+    const ctx = measureCanvasRef.current.getContext("2d");
+    const fontCss = `${italic ? "italic " : ""}${bold ? "700 " : "400 "}${fontSizePx}px ${cssFontFamily(fontFamily)}`;
+    if (ctx) ctx.font = fontCss;
+
+    const lineWidths = lines.map((line) => {
+      const sample = line || " ";
+      return ctx ? ctx.measureText(sample).width : sample.length * fontSizePx * 0.62;
+    });
+    const maxLinePx = Math.max(...lineWidths, 0);
+    const minBoxPx = Math.max(88, fontSizePx * 5.2);
+    const maxAvailPx = Math.max(minBoxPx, (0.985 - xNorm) * width);
+    const padX = 26;
+    const idealPx = Math.max(minBoxPx, maxLinePx + padX);
+    const wraps = idealPx > maxAvailPx;
+    const finalPxW = Math.min(maxAvailPx, idealPx);
+
+    const usableInnerW = Math.max(40, finalPxW - 14);
+    let totalVisualLines = 0;
+    for (const lw of lineWidths) {
+      totalVisualLines += wraps ? Math.max(1, Math.ceil((lw + 6) / usableInnerW)) : 1;
+    }
+    totalVisualLines = Math.max(1, totalVisualLines);
+
+    const lineHeightPx = fontSizePx * 1.32;
+    const finalPxH = Math.max(26, totalVisualLines * lineHeightPx + 10);
+
+    return {
+      width: Math.max(0.06, finalPxW / Math.max(1, width)),
+      height: Math.max(0.025, finalPxH / Math.max(1, height)),
+      wraps,
+    };
+  };
   const [draftShape, setDraftShape] = useState<{
     startX: number;
     startY: number;
@@ -168,14 +218,24 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         }
       }
       const id = uid();
+      const startX = Math.min(pt.x, 0.9);
+      const startY = Math.min(pt.y, 0.94);
+      const initialDims = measureTextBoxDimensions(
+        "",
+        style.fontSize,
+        style.fontFamily,
+        style.bold,
+        style.italic,
+        startX
+      );
       const newText: TextAnnotation = {
         id,
         pageId,
         kind: "text",
-        x: Math.min(pt.x, 0.72),
-        y: Math.min(pt.y, 0.92),
-        width: 0.3,
-        height: 0.055,
+        x: startX,
+        y: startY,
+        width: initialDims.width,
+        height: initialDims.height,
         text: "",
         color: style.color,
         backgroundColor: style.textBg,
@@ -192,10 +252,22 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       return;
     }
 
-    if ((tool === "signature" || tool === "imageStamp") && pendingStampUrl) {
+    const activeStampUrl =
+      tool === "imageStamp" ? pendingStampMeta?.dataUrl || pendingStampUrl : pendingStampUrl;
+    if ((tool === "signature" || tool === "imageStamp") && activeStampUrl) {
       const id = uid();
-      const w = tool === "signature" ? 0.26 : 0.28;
-      const h = tool === "signature" ? 0.09 : 0.2;
+      let w = tool === "signature" ? 0.26 : 0.28;
+      let h = tool === "signature" ? 0.09 : 0.2;
+      let keepActive = false;
+
+      if (tool === "imageStamp" && pendingStampMeta) {
+        w = Math.max(0.025, Math.min(0.85, pendingStampMeta.widthFraction));
+        const pxW = w * width;
+        const pxH = pxW / Math.max(0.2, pendingStampMeta.aspectRatio);
+        h = Math.max(0.02, Math.min(0.85, pxH / Math.max(1, height)));
+        keepActive = Boolean(pendingStampMeta.keepToolActive);
+      }
+
       onAdd({
         id,
         pageId,
@@ -204,11 +276,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         y: Math.max(0, Math.min(1 - h, pt.y - h / 2)),
         width: w,
         height: h,
-        dataUrl: pendingStampUrl,
+        dataUrl: activeStampUrl,
         opacity: 1,
       });
       onSelect(id);
-      onSwitchTool?.("select");
+      if (!keepActive) {
+        onSwitchTool?.("select");
+      }
       return;
     }
   };
@@ -815,9 +889,22 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 >
                   <select
                     value={ann.fontFamily}
-                    onChange={(e) =>
-                      onUpdate(ann.id, { fontFamily: e.target.value as FontFamily }, true)
-                    }
+                    onChange={(e) => {
+                      const nextFam = e.target.value as FontFamily;
+                      const dims = measureTextBoxDimensions(
+                        ann.text,
+                        ann.fontSize,
+                        nextFam,
+                        ann.bold,
+                        ann.italic,
+                        ann.x
+                      );
+                      onUpdate(
+                        ann.id,
+                        { fontFamily: nextFam, width: dims.width, height: dims.height },
+                        true
+                      );
+                    }}
                     className="inline-bar-select"
                     title="Font family"
                   >
@@ -831,9 +918,22 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   <button
                     className="inline-bar-btn"
                     title="Smaller text"
-                    onClick={() =>
-                      onUpdate(ann.id, { fontSize: Math.max(8, ann.fontSize - 2) }, true)
-                    }
+                    onClick={() => {
+                      const nextSz = Math.max(8, ann.fontSize - 2);
+                      const dims = measureTextBoxDimensions(
+                        ann.text,
+                        nextSz,
+                        ann.fontFamily,
+                        ann.bold,
+                        ann.italic,
+                        ann.x
+                      );
+                      onUpdate(
+                        ann.id,
+                        { fontSize: nextSz, width: dims.width, height: dims.height },
+                        true
+                      );
+                    }}
                   >
                     <Minus size={12} />
                   </button>
@@ -841,9 +941,22 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   <button
                     className="inline-bar-btn"
                     title="Larger text"
-                    onClick={() =>
-                      onUpdate(ann.id, { fontSize: Math.min(72, ann.fontSize + 2) }, true)
-                    }
+                    onClick={() => {
+                      const nextSz = Math.min(72, ann.fontSize + 2);
+                      const dims = measureTextBoxDimensions(
+                        ann.text,
+                        nextSz,
+                        ann.fontFamily,
+                        ann.bold,
+                        ann.italic,
+                        ann.x
+                      );
+                      onUpdate(
+                        ann.id,
+                        { fontSize: nextSz, width: dims.width, height: dims.height },
+                        true
+                      );
+                    }}
                   >
                     <Plus size={12} />
                   </button>
@@ -853,14 +966,44 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   <button
                     className={`inline-bar-btn ${ann.bold ? "active" : ""}`}
                     title="Bold"
-                    onClick={() => onUpdate(ann.id, { bold: !ann.bold }, true)}
+                    onClick={() => {
+                      const nextBold = !ann.bold;
+                      const dims = measureTextBoxDimensions(
+                        ann.text,
+                        ann.fontSize,
+                        ann.fontFamily,
+                        nextBold,
+                        ann.italic,
+                        ann.x
+                      );
+                      onUpdate(
+                        ann.id,
+                        { bold: nextBold, width: dims.width, height: dims.height },
+                        true
+                      );
+                    }}
                   >
                     <Bold size={12} />
                   </button>
                   <button
                     className={`inline-bar-btn ${ann.italic ? "active" : ""}`}
                     title="Italic"
-                    onClick={() => onUpdate(ann.id, { italic: !ann.italic }, true)}
+                    onClick={() => {
+                      const nextItalic = !ann.italic;
+                      const dims = measureTextBoxDimensions(
+                        ann.text,
+                        ann.fontSize,
+                        ann.fontFamily,
+                        ann.bold,
+                        nextItalic,
+                        ann.x
+                      );
+                      onUpdate(
+                        ann.id,
+                        { italic: nextItalic, width: dims.width, height: dims.height },
+                        true
+                      );
+                    }}
                   >
                     <Italic size={12} />
                   </button>
@@ -906,7 +1049,16 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 </div>
               )}
 
-              {isEditing ? (
+              {isEditing ? (() => {
+                const liveDims = measureTextBoxDimensions(
+                  ann.text,
+                  ann.fontSize,
+                  ann.fontFamily,
+                  ann.bold,
+                  ann.italic,
+                  ann.x
+                );
+                return (
                 <textarea
                   ref={(el) => {
                     if (el && document.activeElement !== el) {
@@ -914,13 +1066,26 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     }
                   }}
                   autoFocus
+                  rows={1}
+                  wrap={liveDims.wraps ? "soft" : "off"}
                   value={ann.text}
                   placeholder="Type text..."
                   onPointerDown={(e) => e.stopPropagation()}
                   onChange={(e) => {
                     const ta = e.target;
-                    const nextH = Math.max(ann.height, (ta.scrollHeight + 8) / height);
-                    onUpdate(ann.id, { text: ta.value, height: nextH }, false);
+                    const dims = measureTextBoxDimensions(
+                      ta.value,
+                      ann.fontSize,
+                      ann.fontFamily,
+                      ann.bold,
+                      ann.italic,
+                      ann.x
+                    );
+                    onUpdate(
+                      ann.id,
+                      { text: ta.value, width: dims.width, height: dims.height },
+                      false
+                    );
                   }}
                   onBlur={(e) => {
                     // Ignore synthetic blur within 250ms of creating the box or when interacting with inline bar
@@ -955,6 +1120,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     outline: "none",
                     resize: "none",
                     overflow: "hidden",
+                    whiteSpace: liveDims.wraps ? "pre-wrap" : "pre",
                     background: "transparent",
                     color: ann.color,
                     caretColor: "#111827",
@@ -967,7 +1133,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     cursor: cursorStyle,
                   }}
                 />
-              ) : (
+                );
+              })() : (
                 <div
                   style={{
                     color: ann.color,

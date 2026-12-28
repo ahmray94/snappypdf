@@ -1,9 +1,10 @@
 import React, { useState } from "react";
-import { Stamp, X } from "lucide-react";
+import { CheckSquare, Clock, SquareX, Stamp, X } from "lucide-react";
+import { StampPlacementMeta } from "../types/document";
 
 interface StampModalProps {
   onClose: () => void;
-  onApply: (dataUrl: string, label: string) => void;
+  onApply: (meta: StampPlacementMeta) => void;
 }
 
 interface StampPreset {
@@ -12,7 +13,7 @@ interface StampPreset {
   color: string;
 }
 
-function todayFormatted(): string {
+export function todayFormatted(): string {
   return new Date().toLocaleDateString(undefined, {
     year: "numeric",
     month: "short",
@@ -20,7 +21,52 @@ function todayFormatted(): string {
   });
 }
 
-function renderStampDataUrl(label: string, color: string, subtext?: string): string {
+export function renderSquareMarkDataUrl(kind: "check" | "x", color?: string): string {
+  const strokeColor = color || (kind === "check" ? "#15803d" : "#dc2626");
+  const fillTint =
+    kind === "check" ? "rgba(22, 163, 74, 0.12)" : "rgba(220, 38, 38, 0.10)";
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 160;
+  canvas.height = 160;
+  const ctx = canvas.getContext("2d")!;
+
+  ctx.clearRect(0, 0, 160, 160);
+
+  // Crisp square checkbox frame
+  const pad = 14;
+  const size = 160 - pad * 2;
+  ctx.fillStyle = fillTint;
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 11;
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.roundRect(pad, pad, size, size, 22);
+  ctx.fill();
+  ctx.stroke();
+
+  // Bold checkmark or X inside the square
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 16;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  if (kind === "check") {
+    ctx.moveTo(42, 84);
+    ctx.lineTo(68, 110);
+    ctx.lineTo(120, 50);
+  } else {
+    ctx.moveTo(46, 46);
+    ctx.lineTo(114, 114);
+    ctx.moveTo(114, 46);
+    ctx.lineTo(46, 114);
+  }
+  ctx.stroke();
+
+  return canvas.toDataURL("image/png");
+}
+
+export function renderStampDataUrl(label: string, color: string, subtext?: string): string {
   const canvas = document.createElement("canvas");
   canvas.width = 520;
   canvas.height = subtext ? 180 : 140;
@@ -60,6 +106,50 @@ function renderStampDataUrl(label: string, color: string, subtext?: string): str
   return canvas.toDataURL("image/png");
 }
 
+export function createCheckBoxStampMeta(): StampPlacementMeta {
+  return {
+    dataUrl: renderSquareMarkDataUrl("check"),
+    label: "Checkmark Box [✓]",
+    aspectRatio: 1,
+    widthFraction: 0.038,
+    keepToolActive: true,
+  };
+}
+
+export function createXBoxStampMeta(): StampPlacementMeta {
+  return {
+    dataUrl: renderSquareMarkDataUrl("x"),
+    label: "X Box [✗]",
+    aspectRatio: 1,
+    widthFraction: 0.038,
+    keepToolActive: true,
+  };
+}
+
+export function createInProgressStampMeta(): StampPlacementMeta {
+  return {
+    dataUrl: renderStampDataUrl("IN PROGRESS", "#d97706", todayFormatted()),
+    label: "IN PROGRESS",
+    aspectRatio: 520 / 180,
+    widthFraction: 0.24,
+    keepToolActive: false,
+  };
+}
+
+export function createRubberStampMeta(
+  label: string,
+  color: string,
+  subtext?: string
+): StampPlacementMeta {
+  return {
+    dataUrl: renderStampDataUrl(label, color, subtext),
+    label,
+    aspectRatio: subtext ? 520 / 180 : 520 / 140,
+    widthFraction: 0.24,
+    keepToolActive: false,
+  };
+}
+
 export const StampModal: React.FC<StampModalProps> = ({ onClose, onApply }) => {
   const [customText, setCustomText] = useState("");
   const [includeDate, setIncludeDate] = useState(true);
@@ -67,11 +157,12 @@ export const StampModal: React.FC<StampModalProps> = ({ onClose, onApply }) => {
 
   const today = todayFormatted();
   const presets: StampPreset[] = [
+    { label: "IN PROGRESS", subtext: today, color: "#d97706" },
     { label: "APPROVED", subtext: today, color: "#15803d" },
     { label: "PAID", subtext: today, color: "#059669" },
     { label: "CONFIDENTIAL", color: "#dc2626" },
-    { label: "DRAFT", color: "#d97706" },
     { label: "RECEIVED", subtext: today, color: "#2563eb" },
+    { label: "DRAFT", color: "#b45309" },
     { label: "VOID", color: "#991b1b" },
     { label: "FINAL", color: "#7c3aed" },
     { label: "COPY", color: "#475569" },
@@ -80,32 +171,93 @@ export const StampModal: React.FC<StampModalProps> = ({ onClose, onApply }) => {
   const handleCustom = () => {
     const clean = customText.trim();
     if (!clean) return;
-    onApply(renderStampDataUrl(clean, customColor, includeDate ? today : undefined), clean);
+    onApply(createRubberStampMeta(clean, customColor, includeDate ? today : undefined));
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card" style={{ width: 540 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Stamp size={17} color="var(--accent)" />
-            <h3 style={{ fontSize: 16, fontWeight: 700 }}>Quick Stamps</h3>
+            <h3 style={{ fontSize: 16, fontWeight: 700 }}>Quick Stamps &amp; Checklist Marks</h3>
           </div>
           <button className="mini-icon-btn" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 8 }}>
+        {/* Checklist Square Marks */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
+          <button
+            onClick={() => onApply(createCheckBoxStampMeta())}
+            style={{
+              border: "2px solid #15803d",
+              background: "rgba(22, 163, 74, 0.08)",
+              borderRadius: 10,
+              padding: "9px 8px",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              color: "#15803d",
+              fontWeight: 700,
+              fontSize: 12.5,
+            }}
+          >
+            <CheckSquare size={16} /> Check Box
+          </button>
+          <button
+            onClick={() => onApply(createXBoxStampMeta())}
+            style={{
+              border: "2px solid #dc2626",
+              background: "rgba(220, 38, 38, 0.07)",
+              borderRadius: 10,
+              padding: "9px 8px",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              color: "#dc2626",
+              fontWeight: 700,
+              fontSize: 12.5,
+            }}
+          >
+            <SquareX size={16} /> X Box
+          </button>
+          <button
+            onClick={() => onApply(createInProgressStampMeta())}
+            style={{
+              border: "2px solid #d97706",
+              background: "rgba(217, 119, 6, 0.08)",
+              borderRadius: 10,
+              padding: "9px 8px",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              color: "#d97706",
+              fontWeight: 700,
+              fontSize: 12.5,
+            }}
+          >
+            <Clock size={15} /> In Progress
+          </button>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
           {presets.map((p) => (
             <button
               key={p.label}
-              onClick={() => onApply(renderStampDataUrl(p.label, p.color, p.subtext), p.label)}
+              onClick={() => onApply(createRubberStampMeta(p.label, p.color, p.subtext))}
               style={{
                 border: `2px solid ${p.color}`,
                 background: "var(--bg-subtle)",
                 borderRadius: 10,
-                padding: "9px 10px",
+                padding: "8px 8px",
                 cursor: "pointer",
                 display: "flex",
                 flexDirection: "column",
@@ -113,13 +265,13 @@ export const StampModal: React.FC<StampModalProps> = ({ onClose, onApply }) => {
                 gap: 2,
                 color: p.color,
                 fontWeight: 800,
-                fontSize: 14,
-                letterSpacing: "0.05em",
+                fontSize: 12.5,
+                letterSpacing: "0.04em",
               }}
             >
               <span>{p.label}</span>
               {p.subtext && (
-                <span style={{ fontSize: 10.5, fontWeight: 600, opacity: 0.85 }}>{p.subtext}</span>
+                <span style={{ fontSize: 10, fontWeight: 600, opacity: 0.85 }}>{p.subtext}</span>
               )}
             </button>
           ))}

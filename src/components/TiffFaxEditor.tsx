@@ -8,8 +8,10 @@ import React, {
 } from "react";
 import {
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
+  Clock,
   Contrast,
   CopyPlus,
   Crop,
@@ -27,17 +29,24 @@ import {
   Scissors,
   SlidersHorizontal,
   Sparkles,
+  SquareX,
+  Stamp,
   Trash2,
   Undo2,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { Annotation, DocumentTab, OcrLineResult, ToolStyle, ToolType } from "../types/document";
+import { Annotation, DocumentTab, OcrLineResult, StampPlacementMeta, ToolStyle, ToolType } from "../types/document";
 import { AnnotationLayer } from "./AnnotationLayer";
 import { FloatingToolbar } from "./FloatingToolbar";
 import { SignatureModal } from "./SignatureModal";
-import { StampModal } from "./StampModal";
+import {
+  StampModal,
+  createCheckBoxStampMeta,
+  createInProgressStampMeta,
+  createXBoxStampMeta,
+} from "./StampModal";
 import { OcrModal } from "./OcrModal";
 import { EditorHandle } from "./PdfEditor";
 import {
@@ -242,6 +251,7 @@ interface TiffPageCardProps {
   annotations: Annotation[];
   selectedId: string | null;
   pendingStampUrl: string | null;
+  pendingStampMeta: StampPlacementMeta | null;
   cropActive: boolean;
   cropRect: { x: number; y: number; w: number; h: number } | null;
   onCropChange: (rect: { x: number; y: number; w: number; h: number } | null) => void;
@@ -262,6 +272,7 @@ const TiffPageCard: React.FC<TiffPageCardProps> = React.memo(
     annotations,
     selectedId,
     pendingStampUrl,
+    pendingStampMeta,
     cropActive,
     cropRect,
     onCropChange,
@@ -350,6 +361,7 @@ const TiffPageCard: React.FC<TiffPageCardProps> = React.memo(
             annotations={annotations}
             selectedId={selectedId}
             pendingStampUrl={pendingStampUrl}
+            pendingStampMeta={pendingStampMeta}
             onSelect={onSelect}
             onAdd={onAdd}
             onUpdate={onUpdate}
@@ -390,6 +402,23 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
     const [showSignatureModal, setShowSignatureModal] = useState(false);
     const [showStampModal, setShowStampModal] = useState(false);
     const [pendingStampUrl, setPendingStampUrl] = useState<string | null>(null);
+    const [pendingStampMeta, setPendingStampMeta] = useState<StampPlacementMeta | null>(null);
+
+    const activateQuickStamp = (meta: StampPlacementMeta) => {
+      if (tool === "imageStamp" && pendingStampMeta?.label === meta.label) {
+        setTool("select");
+        setPendingStampMeta(null);
+        return;
+      }
+      setPendingStampMeta(meta);
+      setPendingStampUrl(meta.dataUrl);
+      setTool("imageStamp");
+      onNotify(
+        meta.keepToolActive
+          ? `Click items to stamp ${meta.label} (press Esc when done).`
+          : `Click anywhere on a page to place "${meta.label}" stamp.`
+      );
+    };
 
     const [cropPageId, setCropPageId] = useState<string | null>(null);
     const [cropRect, setCropRect] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
@@ -854,6 +883,7 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
         else if (k === "x") setTool("eraser");
         else if (k === "escape") {
           setTool("select");
+          setPendingStampMeta(null);
           setSelectedId(null);
           setCropPageId(null);
           setCropRect(null);
@@ -975,6 +1005,38 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
                 </button>
               </>
             )}
+            <div className="divider-v" />
+            <button
+              className={`icon-btn ${tool === "imageStamp" && pendingStampMeta?.label === "Checkmark Box [✓]" ? "active" : ""}`}
+              onClick={() => activateQuickStamp(createCheckBoxStampMeta())}
+              title="Stamp Checkmark Box [✓] — click items on list (Esc to finish)"
+              style={{ color: "#15803d" }}
+            >
+              <CheckSquare size={15} />
+            </button>
+            <button
+              className={`icon-btn ${tool === "imageStamp" && pendingStampMeta?.label === "X Box [✗]" ? "active" : ""}`}
+              onClick={() => activateQuickStamp(createXBoxStampMeta())}
+              title="Stamp X Box [✗] — mark unfinished item (Esc to finish)"
+              style={{ color: "#dc2626" }}
+            >
+              <SquareX size={15} />
+            </button>
+            <button
+              className={`icon-btn ${tool === "imageStamp" && pendingStampMeta?.label === "IN PROGRESS" ? "active" : ""}`}
+              onClick={() => activateQuickStamp(createInProgressStampMeta())}
+              title="Stamp 'IN PROGRESS' on page"
+              style={{ color: "#d97706", fontSize: 11.5, fontWeight: 600 }}
+            >
+              <Clock size={14} /> In Progress
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => setShowStampModal(true)}
+              title="All Quick Stamps"
+            >
+              <Stamp size={14} />
+            </button>
             <div className="divider-v" />
             <button
               className={`icon-btn ${showFaxPanel ? "active" : ""}`}
@@ -1253,6 +1315,7 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
                   annotations={annotations.filter((a) => a.pageId === entry.id)}
                   selectedId={selectedId}
                   pendingStampUrl={pendingStampUrl}
+                  pendingStampMeta={pendingStampMeta}
                   cropActive={cropPageId === entry.id}
                   cropRect={cropPageId === entry.id ? cropRect : null}
                   onCropChange={setCropRect}
@@ -1285,8 +1348,10 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
           tool={tool}
           style={style}
           hasSelection={selectedId !== null}
+          activeStampLabel={pendingStampMeta?.label || null}
           onSelectTool={(nextTool) => {
             setTool(nextTool);
+            if (nextTool !== "imageStamp") setPendingStampMeta(null);
             if (nextTool === "text" && style.color === "#fde047") {
               setStyle((st) => ({ ...st, color: "#111827" }));
             }
@@ -1294,7 +1359,10 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
           onChangeStyle={(patch) => setStyle((st) => ({ ...st, ...patch }))}
           onOpenSignature={() => setShowSignatureModal(true)}
           onOpenStamp={() => setShowStampModal(true)}
-          onInsertImageStamp={handleInsertImageStamp}
+          onInsertImageStamp={() => {
+            setPendingStampMeta(null);
+            handleInsertImageStamp();
+          }}
           onDeleteSelected={() => {
             if (!selectedId) return;
             pushHistory();
@@ -1307,6 +1375,7 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
           <SignatureModal
             onClose={() => setShowSignatureModal(false)}
             onApply={(dataUrl) => {
+              setPendingStampMeta(null);
               setPendingStampUrl(dataUrl);
               setTool("signature");
               setShowSignatureModal(false);
@@ -1318,11 +1387,16 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
         {showStampModal && (
           <StampModal
             onClose={() => setShowStampModal(false)}
-            onApply={(dataUrl, label) => {
-              setPendingStampUrl(dataUrl);
+            onApply={(meta) => {
+              setPendingStampMeta(meta);
+              setPendingStampUrl(meta.dataUrl);
               setTool("imageStamp");
               setShowStampModal(false);
-              onNotify(`Click anywhere on a page to place "${label}" stamp.`);
+              onNotify(
+                meta.keepToolActive
+                  ? `Click items to stamp ${meta.label} (press Esc when done).`
+                  : `Click anywhere on a page to place "${meta.label}" stamp.`
+              );
             }}
           />
         )}

@@ -1,4 +1,4 @@
-export type DocKind = "pdf" | "tiff" | "image" | "docx" | "xlsx";
+export type DocKind = "pdf" | "tiff" | "image" | "docx" | "xlsx" | "text";
 
 export type ToolType =
   | "select"
@@ -89,6 +89,14 @@ export interface ToolStyle {
   textBg: string;
 }
 
+export interface StampPlacementMeta {
+  dataUrl: string;
+  label: string;
+  aspectRatio: number; // width / height
+  widthFraction: number; // default width relative to page width
+  keepToolActive?: boolean; // keep active for rapid checklist stamping
+}
+
 export interface PageSpec {
   id: string;
   sourceId: string; // "main" | "blank" | merged source id
@@ -98,10 +106,23 @@ export interface PageSpec {
   height?: number;
 }
 
+export type CellNumberFormat = "general" | "currency" | "percent" | "number" | "integer";
+
+export interface CellStyle {
+  bold?: boolean;
+  italic?: boolean;
+  color?: string;
+  bg?: string;
+  align?: "left" | "center" | "right";
+  numFormat?: CellNumberFormat;
+}
+
 export interface SheetData {
   name: string;
   rows: string[][];
   colWidths?: number[];
+  styles?: Record<string, CellStyle>; // key: `${r}:${c}`
+  freezeHeader?: boolean;
 }
 
 export interface RecentFile {
@@ -201,7 +222,8 @@ export interface DocumentTab {
   kind: DocKind;
   bytes: Uint8Array;
   dirty: boolean;
-  // Optional pre-populated data for new Word/Excel docs or converted files
+  // Optional pre-populated data for new Word/Excel/Text docs or converted files
   initialHtml?: string;
   initialSheets?: SheetData[];
+  initialText?: string;
 }

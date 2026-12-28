@@ -300,7 +300,7 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
         URL.revokeObjectURL(url);
       };
       img.src = url;
-    }, [tab.bytes, tab.title]);
+    }, [tab.bytes]);
 
     const isSwapped = rotation % 180 !== 0;
     const natW = imgEl ? (isSwapped ? imgEl.naturalHeight : imgEl.naturalWidth) : 800;

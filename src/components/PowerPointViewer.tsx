@@ -440,14 +440,16 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
       return () => {
         alive = false;
       };
-    }, [tab.id, tab.bytes, onNotify]);
+    }, [tab.id, onNotify]);
 
-    // Observe main stage size for crisp Fit-to-View
+    // Observe main stage size for crisp Fit-to-View (ignore hidden 0x0 tab measurements)
     useEffect(() => {
       const el = stageRef.current;
       if (!el) return;
       const update = () => {
-        setStageSize({ w: el.clientWidth, h: el.clientHeight });
+        if (el.clientWidth > 40 && el.clientHeight > 40) {
+          setStageSize({ w: el.clientWidth, h: el.clientHeight });
+        }
       };
       update();
       const ro = new ResizeObserver(update);

@@ -105,7 +105,9 @@ export default function App() {
   const editorRefs = useRef<Map<string, EditorHandle | null>>(new Map());
   const tabsRef = useRef<DocumentTab[]>(tabs);
   const activeTabIdRef = useRef<string | null>(activeTabId);
+  const focusedPaneRef = useRef<"left" | "right">(focusedPane);
   const splitStateRef = useRef({ splitActive, splitTabId, splitRatio });
+  const didBootstrapRef = useRef(false);
   const sessionRestoredRef = useRef(false);
   const updatingExitRef = useRef(false);
   const workspaceRef = useRef<HTMLElement>(null);
@@ -114,6 +116,7 @@ export default function App() {
 
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
+  focusedPaneRef.current = focusedPane;
   splitStateRef.current = { splitActive, splitTabId, splitRatio };
 
   const notify = useCallback((msg: string) => {
@@ -298,19 +301,19 @@ export default function App() {
     };
   }, [persistWorkspaceSession]);
 
-  const placeTabInWorkspace = useCallback(
-    (newTab: DocumentTab) => {
-      setTabs((prev) => [...prev, newTab]);
-      if (splitActive && (focusedPane === "right" || !splitTabId) && activeTabId) {
-        setSplitTabId(newTab.id);
-        setFocusedPane("right");
-      } else {
-        setActiveTabId(newTab.id);
-        setFocusedPane("left");
-      }
-    },
-    [splitActive, focusedPane, splitTabId, activeTabId]
-  );
+  const placeTabInWorkspace = useCallback((newTab: DocumentTab) => {
+    const { splitActive: sa, splitTabId: stId } = splitStateRef.current;
+    const pane = focusedPaneRef.current;
+    const curActive = activeTabIdRef.current;
+    setTabs((prev) => [...prev, newTab]);
+    if (sa && (pane === "right" || !stId) && curActive) {
+      setSplitTabId(newTab.id);
+      setFocusedPane("right");
+    } else {
+      setActiveTabId(newTab.id);
+      setFocusedPane("left");
+    }
+  }, []);
 
   const openPickedFile = useCallback(
     (name: string, path: string | null, bytes: Uint8Array) => {
@@ -323,7 +326,8 @@ export default function App() {
       if (path) {
         const existing = tabsRef.current.find((t) => t.path === path);
         if (existing) {
-          if (splitActive && existing.id === splitTabId) {
+          const { splitActive: sa, splitTabId: stId } = splitStateRef.current;
+          if (sa && existing.id === stId) {
             setFocusedPane("right");
           } else {
             setActiveTabId(existing.id);
@@ -345,7 +349,7 @@ export default function App() {
       };
       placeTabInWorkspace(newTab);
     },
-    [notify, placeTabInWorkspace, splitActive, splitTabId]
+    [notify, placeTabInWorkspace]
   );
 
   const openPaths = useCallback(
@@ -362,13 +366,18 @@ export default function App() {
     [openPickedFile, notify]
   );
 
-  // Restore previous session (saved open docs + unsaved drafts) + open startup CLI files + drag-drop
+  const openPathsRef = useRef(openPaths);
+  openPathsRef.current = openPaths;
+
+  // Restore previous session & open startup CLI files STRICTLY ONCE on initial app launch
   useEffect(() => {
-    let alive = true;
+    if (didBootstrapRef.current) return;
+    didBootstrapRef.current = true;
+
     const bootstrap = async () => {
       try {
         const manifest = await loadSessionManifest();
-        if (alive && manifest && manifest.tabs.length > 0) {
+        if (manifest && manifest.tabs.length > 0) {
           const restored: DocumentTab[] = [];
           for (const rec of manifest.tabs) {
             try {
@@ -430,7 +439,7 @@ export default function App() {
             }
           }
 
-          if (alive && restored.length > 0) {
+          if (restored.length > 0) {
             const restoredIds = new Set(restored.map((t) => t.id));
             setTabs(restored);
             const nextActive =
@@ -460,27 +469,27 @@ export default function App() {
         sessionRestoredRef.current = true;
       }
 
-      if (!alive) return;
       const startupFiles = await getStartupFiles();
-      if (alive && startupFiles.length > 0) {
-        await openPaths(startupFiles);
+      if (startupFiles.length > 0) {
+        await openPathsRef.current(startupFiles);
       }
     };
     bootstrap();
+  }, [notify]);
 
+  // Native Tauri drag-drop listener (subscribed once on mount)
+  useEffect(() => {
     let unlisten: (() => void) | null = null;
     subscribeFileDrop(
-      (paths) => openPaths(paths),
+      (paths) => openPathsRef.current(paths),
       (hover) => setIsDragging(hover)
     ).then((fn) => {
       unlisten = fn;
     });
-
     return () => {
-      alive = false;
       unlisten?.();
     };
-  }, [openPaths, notify]);
+  }, []);
 
   const runUpdateCheck = useCallback(async (silent = false) => {
     if (!isTauriEnv()) {
@@ -644,39 +653,44 @@ export default function App() {
     [placeTabInWorkspace]
   );
 
-  const forceCloseTab = useCallback(
-    (id: string) => {
-      setTabs((prev) => {
-        const idx = prev.findIndex((t) => t.id === id);
-        const next = prev.filter((t) => t.id !== id);
-        if (activeTabId === id) {
-          const fallback =
-            next.find((t) => t.id !== splitTabId) ||
-            next[Math.max(0, idx - 1)] ||
-            next[0] ||
-            null;
-          setActiveTabId(fallback ? fallback.id : null);
-          if (fallback && fallback.id === splitTabId) {
-            setSplitTabId(null);
-            setSplitActive(false);
-          }
-        }
-        if (splitTabId === id) {
-          const another = next.find((t) => t.id !== activeTabId) || null;
-          setSplitTabId(another ? another.id : null);
-          if (!another) setSplitActive(false);
-          setFocusedPane("left");
-        }
-        if (next.length === 0) {
-          setSplitActive(false);
-          setSplitTabId(null);
-        }
-        return next;
-      });
-      editorRefs.current.delete(id);
-    },
-    [activeTabId, splitTabId]
-  );
+  const forceCloseTab = useCallback((id: string) => {
+    const prev = tabsRef.current;
+    const idx = prev.findIndex((t) => t.id === id);
+    if (idx < 0) return;
+    const next = prev.filter((t) => t.id !== id);
+    const curActive = activeTabIdRef.current;
+    const { splitTabId: curSplit } = splitStateRef.current;
+
+    setTabs(next);
+    editorRefs.current.delete(id);
+
+    if (next.length === 0) {
+      setActiveTabId(null);
+      setSplitActive(false);
+      setSplitTabId(null);
+      setFocusedPane("left");
+      return;
+    }
+
+    if (curActive === id) {
+      const fallback =
+        next.find((t) => t.id !== curSplit) ||
+        next[Math.max(0, idx - 1)] ||
+        next[0] ||
+        null;
+      setActiveTabId(fallback ? fallback.id : null);
+      if (fallback && fallback.id === curSplit) {
+        setSplitTabId(null);
+        setSplitActive(false);
+        setFocusedPane("left");
+      }
+    } else if (curSplit === id) {
+      const another = next.find((t) => t.id !== curActive) || null;
+      setSplitTabId(another ? another.id : null);
+      if (!another) setSplitActive(false);
+      setFocusedPane("left");
+    }
+  }, []);
 
   const requestCloseTab = useCallback(
     (id: string) => {

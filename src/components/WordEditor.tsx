@@ -485,11 +485,10 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
         exportPdf: handleExportPdf,
         print: () => window.print(),
         toggleSearch: () => setShowSearch((s) => !s),
-        getSessionDraft: async () => ({
-          draftHtml: editorRef.current?.innerHTML || "<p></p>",
-        }),
+        getSessionDraft: async () =>
+          loading ? null : { draftHtml: editorRef.current?.innerHTML || "<p></p>" },
       }),
-      [handleSave, handleExportPdf]
+      [handleSave, handleExportPdf, loading]
     );
 
     const estPages = Math.max(1, Math.ceil(wordCount / 380));

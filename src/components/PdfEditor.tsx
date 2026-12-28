@@ -1810,7 +1810,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
 
     const getSessionDraft = useCallback(async (): Promise<SessionDraftPayload | null> => {
       try {
-        if (passwordRequired) return { bytes: tab.bytes };
+        if (passwordRequired || pages.length === 0) return { bytes: tab.bytes };
         const bytes = await buildEditedPdfBytes(
           sources,
           pages,
@@ -2139,7 +2139,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
               <ChevronUp size={15} />
             </button>
             <span style={{ color: "var(--text-secondary)", fontSize: 12, fontWeight: 500, minWidth: 46, textAlign: "center" }}>
-              {activeIdx + 1} / {pages.length}
+              {pages.length > 0 ? `${activeIdx + 1} / ${pages.length}` : "0 / 0"}
             </span>
             <button
               className="mini-icon-btn"

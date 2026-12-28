@@ -64,6 +64,9 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 3 }}>
                   Installed: <strong>v{info.current_version}</strong> → Latest: <strong>{info.latest_version}</strong>
                 </div>
+                <div style={{ fontSize: 11.5, color: "var(--text-secondary)", marginTop: 4 }}>
+                  Automatically replaces the old version while keeping your settings, open files, and unsaved drafts.
+                </div>
               </div>
             ) : (
               <div

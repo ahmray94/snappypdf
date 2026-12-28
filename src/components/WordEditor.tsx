@@ -43,6 +43,7 @@ import { pickOpenFiles, pickSaveFile, writeFileBytes } from "../utils/tauriBridg
 
 interface WordEditorProps {
   tab: DocumentTab;
+  isFocused?: boolean;
   onMarkDirty: (dirty: boolean) => void;
   onUpdateTabMeta: (patch: Partial<DocumentTab>) => void;
   onOpenNewPdfTab: (title: string, bytes: Uint8Array) => void;
@@ -484,6 +485,9 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
         exportPdf: handleExportPdf,
         print: () => window.print(),
         toggleSearch: () => setShowSearch((s) => !s),
+        getSessionDraft: async () => ({
+          draftHtml: editorRef.current?.innerHTML || "<p></p>",
+        }),
       }),
       [handleSave, handleExportPdf]
     );

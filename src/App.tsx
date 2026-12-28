@@ -14,12 +14,14 @@ import {
   Printer,
   RefreshCw,
   Save,
+  ScanLine,
   Sun,
   X,
 } from "lucide-react";
-import { DocumentTab, RecentFile, UpdateCheckResult } from "./types/document";
+import { DocumentTab, RecentFile, SheetData, UpdateCheckResult } from "./types/document";
 import { HomeScreen } from "./components/HomeScreen";
 import { BatchModal } from "./components/BatchModal";
+import { ScanModal } from "./components/ScanModal";
 import { UpdateModal } from "./components/UpdateModal";
 import { ConfirmModal } from "./components/ConfirmModal";
 import { EditorHandle, PdfEditor } from "./components/PdfEditor";
@@ -28,8 +30,17 @@ import { ImageEditor } from "./components/ImageEditor";
 import { WordEditor } from "./components/WordEditor";
 import { ExcelEditor } from "./components/ExcelEditor";
 import { TextEditor } from "./components/TextEditor";
+import { PowerPointViewer } from "./components/PowerPointViewer";
 import { createBlankPdfBytes } from "./utils/pdfExport";
 import { padColWidths, padSheetRows } from "./utils/xlsxIO";
+import {
+  SessionTabRecord,
+  loadSessionManifest,
+  pruneSessionBlobs,
+  readSessionBlob,
+  saveSessionBlob,
+  saveSessionManifest,
+} from "./utils/sessionStore";
 import {
   checkGithubUpdate,
   clearRecentFiles,
@@ -66,6 +77,7 @@ export default function App() {
   });
   const [isDragging, setIsDragging] = useState(false);
   const [showBatchModal, setShowBatchModal] = useState(false);
+  const [showScanModal, setShowScanModal] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -80,11 +92,17 @@ export default function App() {
 
   const editorRefs = useRef<Map<string, EditorHandle | null>>(new Map());
   const tabsRef = useRef<DocumentTab[]>(tabs);
+  const activeTabIdRef = useRef<string | null>(activeTabId);
+  const splitStateRef = useRef({ splitActive, splitTabId, splitRatio });
+  const sessionRestoredRef = useRef(false);
+  const updatingExitRef = useRef(false);
   const workspaceRef = useRef<HTMLElement>(null);
   const draggingSplitRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
 
   tabsRef.current = tabs;
+  activeTabIdRef.current = activeTabId;
+  splitStateRef.current = { splitActive, splitTabId, splitRatio };
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -117,21 +135,144 @@ export default function App() {
     };
   }, []);
 
+  const persistWorkspaceSession = useCallback(
+    async (opts?: { excludeDirty?: boolean }) => {
+      if (!sessionRestoredRef.current) return;
+      try {
+        const currentTabs = tabsRef.current;
+        const records: SessionTabRecord[] = [];
+        const keepBlobs: string[] = [];
+
+        for (const t of currentTabs) {
+          if (opts?.excludeDirty && t.dirty) continue;
+
+          // Clean saved file on disk: remember path only (no duplicate blob needed)
+          if (!t.dirty && t.path) {
+            records.push({
+              id: t.id,
+              title: t.title,
+              path: t.path,
+              kind: t.kind,
+              dirty: false,
+            });
+            continue;
+          }
+
+          // Unsaved or modified document: capture live draft so upgrades & restarts never lose work
+          const handle = editorRefs.current.get(t.id);
+          const draft = handle?.getSessionDraft ? await handle.getSessionDraft() : null;
+
+          if (draft?.draftHtml !== undefined) {
+            records.push({
+              id: t.id,
+              title: t.title,
+              path: t.path,
+              kind: t.kind,
+              dirty: t.dirty,
+              draftHtml: draft.draftHtml,
+            });
+          } else if (draft?.draftSheets !== undefined) {
+            records.push({
+              id: t.id,
+              title: t.title,
+              path: t.path,
+              kind: t.kind,
+              dirty: t.dirty,
+              draftSheets: draft.draftSheets,
+            });
+          } else if (draft?.draftText !== undefined) {
+            records.push({
+              id: t.id,
+              title: t.title,
+              path: t.path,
+              kind: t.kind,
+              dirty: t.dirty,
+              draftText: draft.draftText,
+            });
+          } else {
+            const bytesToSave = draft?.bytes || t.bytes;
+            if (bytesToSave && bytesToSave.length > 0 && isTauriEnv()) {
+              await saveSessionBlob(t.id, bytesToSave);
+              keepBlobs.push(t.id);
+              records.push({
+                id: t.id,
+                title: t.title,
+                path: t.path,
+                kind: t.kind,
+                dirty: t.dirty,
+                blobId: t.id,
+              });
+            } else if (t.path) {
+              records.push({
+                id: t.id,
+                title: t.title,
+                path: t.path,
+                kind: t.kind,
+                dirty: t.dirty,
+              });
+            }
+          }
+        }
+
+        const { splitActive: sa, splitTabId: stId, splitRatio: sr } = splitStateRef.current;
+        const validIds = new Set(records.map((r) => r.id));
+        await saveSessionManifest({
+          version: 1,
+          savedAt: Date.now(),
+          activeTabId:
+            activeTabIdRef.current && validIds.has(activeTabIdRef.current)
+              ? activeTabIdRef.current
+              : records[0]?.id || null,
+          splitActive: sa && Boolean(stId && validIds.has(stId)),
+          splitTabId: stId && validIds.has(stId) ? stId : null,
+          splitRatio: sr,
+          tabs: records,
+        });
+        await pruneSessionBlobs(keepBlobs);
+      } catch {
+        // Never disrupt user workflow on background session checkpoint failure
+      }
+    },
+    []
+  );
+
+  // Auto-save session shortly after tab/layout changes + periodically while drafts are dirty
+  useEffect(() => {
+    if (!sessionRestoredRef.current) return;
+    const t = window.setTimeout(() => {
+      persistWorkspaceSession();
+    }, 3000);
+    return () => window.clearTimeout(t);
+  }, [tabs, activeTabId, splitActive, splitTabId, splitRatio, persistWorkspaceSession]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (sessionRestoredRef.current && tabsRef.current.some((t) => t.dirty)) {
+        persistWorkspaceSession();
+      }
+    }, 15000);
+    return () => window.clearInterval(id);
+  }, [persistWorkspaceSession]);
+
   // Intercept window close when there are unsaved changes
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     subscribeWindowCloseRequested(() => {
+      if (updatingExitRef.current) return false;
       const hasDirty = tabsRef.current.some((t) => t.dirty);
       if (hasDirty) {
         setPendingAppExit(true);
         return true; // prevent immediate close
       }
+      // Clean exit: remember open saved tabs for next launch
+      persistWorkspaceSession();
       return false;
     }).then((fn) => {
       unlisten = fn;
     });
 
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (updatingExitRef.current) return;
       if (tabsRef.current.some((t) => t.dirty)) {
         e.preventDefault();
         e.returnValue = "";
@@ -143,7 +284,7 @@ export default function App() {
       unlisten?.();
       window.removeEventListener("beforeunload", onBeforeUnload);
     };
-  }, []);
+  }, [persistWorkspaceSession]);
 
   const placeTabInWorkspace = useCallback(
     (newTab: DocumentTab) => {
@@ -209,11 +350,111 @@ export default function App() {
     [openPickedFile, notify]
   );
 
-  // Open files passed via Windows Explorer ("Open With") + native Tauri drag-drop
+  // Restore previous session (saved open docs + unsaved drafts) + open startup CLI files + drag-drop
   useEffect(() => {
-    getStartupFiles().then((files) => {
-      if (files.length > 0) openPaths(files);
-    });
+    let alive = true;
+    const bootstrap = async () => {
+      try {
+        const manifest = await loadSessionManifest();
+        if (alive && manifest && manifest.tabs.length > 0) {
+          const restored: DocumentTab[] = [];
+          for (const rec of manifest.tabs) {
+            try {
+              if (rec.blobId) {
+                const bytes = await readSessionBlob(rec.blobId);
+                if (bytes && bytes.length > 0) {
+                  restored.push({
+                    id: rec.id,
+                    title: rec.title,
+                    path: rec.path,
+                    kind: rec.kind,
+                    bytes,
+                    dirty: rec.dirty,
+                  });
+                }
+              } else if (rec.draftHtml !== undefined) {
+                restored.push({
+                  id: rec.id,
+                  title: rec.title,
+                  path: rec.path,
+                  kind: rec.kind,
+                  bytes: new Uint8Array(),
+                  dirty: rec.dirty,
+                  initialHtml: rec.draftHtml,
+                });
+              } else if (rec.draftSheets !== undefined) {
+                restored.push({
+                  id: rec.id,
+                  title: rec.title,
+                  path: rec.path,
+                  kind: rec.kind,
+                  bytes: new Uint8Array(),
+                  dirty: rec.dirty,
+                  initialSheets: rec.draftSheets,
+                });
+              } else if (rec.draftText !== undefined) {
+                restored.push({
+                  id: rec.id,
+                  title: rec.title,
+                  path: rec.path,
+                  kind: rec.kind,
+                  bytes: new Uint8Array(),
+                  dirty: rec.dirty,
+                  initialText: rec.draftText,
+                });
+              } else if (rec.path && isTauriEnv()) {
+                const bytes = await readFileBytes(rec.path);
+                restored.push({
+                  id: rec.id,
+                  title: rec.title,
+                  path: rec.path,
+                  kind: rec.kind,
+                  bytes,
+                  dirty: false,
+                });
+              }
+            } catch {
+              // Skip files that were moved or deleted externally
+            }
+          }
+
+          if (alive && restored.length > 0) {
+            const restoredIds = new Set(restored.map((t) => t.id));
+            setTabs(restored);
+            const nextActive =
+              manifest.activeTabId && restoredIds.has(manifest.activeTabId)
+                ? manifest.activeTabId
+                : restored[0].id;
+            setActiveTabId(nextActive);
+            if (
+              manifest.splitActive &&
+              manifest.splitTabId &&
+              restoredIds.has(manifest.splitTabId) &&
+              manifest.splitTabId !== nextActive
+            ) {
+              setSplitActive(true);
+              setSplitTabId(manifest.splitTabId);
+              setSplitRatio(Math.max(25, Math.min(75, manifest.splitRatio || 50)));
+            }
+            const draftCount = restored.filter((t) => t.dirty).length;
+            notify(
+              draftCount > 0
+                ? `Restored ${restored.length} tab(s) including ${draftCount} unsaved draft(s)`
+                : `Restored ${restored.length} open tab(s) from your last session`
+            );
+          }
+        }
+      } finally {
+        sessionRestoredRef.current = true;
+      }
+
+      if (!alive) return;
+      const startupFiles = await getStartupFiles();
+      if (alive && startupFiles.length > 0) {
+        await openPaths(startupFiles);
+      }
+    };
+    bootstrap();
 
     let unlisten: (() => void) | null = null;
     subscribeFileDrop(
@@ -224,9 +465,10 @@ export default function App() {
     });
 
     return () => {
+      alive = false;
       unlisten?.();
     };
-  }, [openPaths]);
+  }, [openPaths, notify]);
 
   const runUpdateCheck = useCallback(async (silent = false) => {
     if (!isTauriEnv()) {
@@ -258,8 +500,12 @@ export default function App() {
     setInstallingUpdate(true);
     setUpdateError(null);
     try {
+      // Save all open tabs, unsaved drafts, and split layout to AppData BEFORE updating
+      await persistWorkspaceSession();
+      updatingExitRef.current = true;
       await downloadAndInstallUpdate(installerUrl);
     } catch (err) {
+      updatingExitRef.current = false;
       setUpdateError(`Update download failed: ${String(err)}`);
       setInstallingUpdate(false);
     }
@@ -351,6 +597,36 @@ export default function App() {
         kind: "pdf",
         bytes,
         dirty: true,
+      });
+    },
+    [placeTabInWorkspace]
+  );
+
+  const openGeneratedWordTab = useCallback(
+    (title: string, initialHtml: string) => {
+      placeTabInWorkspace({
+        id: tabUid(),
+        title,
+        path: null,
+        kind: "docx",
+        bytes: new Uint8Array(),
+        dirty: true,
+        initialHtml,
+      });
+    },
+    [placeTabInWorkspace]
+  );
+
+  const openGeneratedExcelTab = useCallback(
+    (title: string, initialSheets: SheetData[]) => {
+      placeTabInWorkspace({
+        id: tabUid(),
+        title,
+        path: null,
+        kind: "xlsx",
+        bytes: new Uint8Array(),
+        dirty: true,
+        initialSheets,
       });
     },
     [placeTabInWorkspace]
@@ -471,11 +747,15 @@ export default function App() {
         (focusedTab.kind === "pdf" ||
           focusedTab.kind === "docx" ||
           focusedTab.kind === "xlsx" ||
+          focusedTab.kind === "pptx" ||
           focusedTab.kind === "text")
       ) {
         e.preventDefault();
         focusedEditor?.toggleSearch?.();
-      } else if (k === "b" && (focusedTab?.kind === "pdf" || focusedTab?.kind === "tiff")) {
+      } else if (
+        k === "b" &&
+        (focusedTab?.kind === "pdf" || focusedTab?.kind === "tiff" || focusedTab?.kind === "pptx")
+      ) {
         e.preventDefault();
         focusedEditor?.toggleSidebar?.();
       } else if (k === "w" && focusedTabId) {
@@ -530,6 +810,8 @@ export default function App() {
       await new Promise((r) => setTimeout(r, 50));
       const remainingDirty = tabsRef.current.some((x) => x.dirty);
       if (!remainingDirty) {
+        await persistWorkspaceSession();
+        updatingExitRef.current = true;
         setPendingAppExit(false);
         await forceCloseWindow();
       }
@@ -687,6 +969,13 @@ export default function App() {
           </button>
           <button
             className="icon-btn"
+            onClick={() => setShowScanModal(true)}
+            title="Scan Document directly from Windows Scanner (WIA) to Searchable PDF"
+          >
+            <ScanLine size={15} /> Scan
+          </button>
+          <button
+            className="icon-btn"
             onClick={() => setShowBatchModal(true)}
             title="Batch Convert & Combine Folder/Files to PDF"
           >
@@ -770,6 +1059,7 @@ export default function App() {
             onNewSpreadsheet={handleNewSpreadsheet}
             onNewTextDoc={handleNewTextDoc}
             onOpenBatch={() => setShowBatchModal(true)}
+            onOpenScan={() => setShowScanModal(true)}
             onOpenRecent={(f) => openPaths([f.path])}
             onClearRecent={() => {
               clearRecentFiles();
@@ -814,6 +1104,7 @@ export default function App() {
 
           const commonProps = {
             tab,
+            isFocused: tab.id === focusedTabId,
             onMarkDirty: (dirty: boolean) =>
               setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, dirty } : t))),
             onUpdateTabMeta: (patch: Partial<DocumentTab>) =>
@@ -839,6 +1130,8 @@ export default function App() {
                     ref={(el) => {
                       editorRefs.current.set(tab.id, el);
                     }}
+                    onOpenNewWordTab={openGeneratedWordTab}
+                    onOpenNewExcelTab={openGeneratedExcelTab}
                     {...commonProps}
                   />
                 )}
@@ -876,6 +1169,14 @@ export default function App() {
                 )}
                 {tab.kind === "text" && (
                   <TextEditor
+                    ref={(el) => {
+                      editorRefs.current.set(tab.id, el);
+                    }}
+                    {...commonProps}
+                  />
+                )}
+                {tab.kind === "pptx" && (
+                  <PowerPointViewer
                     ref={(el) => {
                       editorRefs.current.set(tab.id, el);
                     }}
@@ -972,6 +1273,14 @@ export default function App() {
         />
       )}
 
+      {showScanModal && (
+        <ScanModal
+          onClose={() => setShowScanModal(false)}
+          onOpenScannedPdf={openGeneratedPdfTab}
+          onNotify={notify}
+        />
+      )}
+
       {showUpdateModal && (
         <UpdateModal
           info={updateInfo}
@@ -1010,9 +1319,11 @@ export default function App() {
           discardLabel="Discard & Exit"
           busy={savingBeforeClose}
           onSave={handleSaveAllAndExit}
-          onDiscard={() => {
+          onDiscard={async () => {
+            await persistWorkspaceSession({ excludeDirty: true });
+            updatingExitRef.current = true;
             setPendingAppExit(false);
-            forceCloseWindow();
+            await forceCloseWindow();
           }}
           onCancel={() => setPendingAppExit(false)}
         />

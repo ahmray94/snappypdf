@@ -20,6 +20,7 @@ import {
   FilePlus2,
   FlipHorizontal2,
   FlipVertical2,
+  Magnet,
   Maximize2,
   PanelLeft,
   Redo2,
@@ -69,6 +70,12 @@ import {
   runOcrOnPngBytes,
   writeFileBytes,
 } from "../utils/tauriBridge";
+import {
+  cloneAnnotationWithOffset,
+  loadSnapEnabled,
+  nudgeAnnotation,
+  saveSnapEnabled,
+} from "../utils/snapGuides";
 
 interface TiffPageEntry {
   id: string;
@@ -78,6 +85,7 @@ interface TiffPageEntry {
 
 interface TiffFaxEditorProps {
   tab: DocumentTab;
+  isFocused?: boolean;
   onMarkDirty: (dirty: boolean) => void;
   onUpdateTabMeta: (patch: Partial<DocumentTab>) => void;
   onOpenNewPdfTab: (title: string, bytes: Uint8Array) => void;
@@ -252,9 +260,12 @@ interface TiffPageCardProps {
   selectedId: string | null;
   pendingStampUrl: string | null;
   pendingStampMeta: StampPlacementMeta | null;
+  snapEnabled: boolean;
+  layoutLines?: OcrLineResult[];
   cropActive: boolean;
   cropRect: { x: number; y: number; w: number; h: number } | null;
   onCropChange: (rect: { x: number; y: number; w: number; h: number } | null) => void;
+  onBeginTransform: () => void;
   onSelect: (id: string | null) => void;
   onAdd: (ann: Annotation) => void;
   onUpdate: (id: string, patch: Partial<Annotation>, recordHistory?: boolean) => void;
@@ -273,9 +284,12 @@ const TiffPageCard: React.FC<TiffPageCardProps> = React.memo(
     selectedId,
     pendingStampUrl,
     pendingStampMeta,
+    snapEnabled,
+    layoutLines,
     cropActive,
     cropRect,
     onCropChange,
+    onBeginTransform,
     onSelect,
     onAdd,
     onUpdate,
@@ -362,6 +376,9 @@ const TiffPageCard: React.FC<TiffPageCardProps> = React.memo(
             selectedId={selectedId}
             pendingStampUrl={pendingStampUrl}
             pendingStampMeta={pendingStampMeta}
+            snapEnabled={snapEnabled}
+            layoutLines={layoutLines}
+            onBeginTransform={onBeginTransform}
             onSelect={onSelect}
             onAdd={onAdd}
             onUpdate={onUpdate}
@@ -375,7 +392,7 @@ const TiffPageCard: React.FC<TiffPageCardProps> = React.memo(
 );
 
 export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
-  ({ tab, onMarkDirty, onUpdateTabMeta, onOpenNewPdfTab, onNotify }, ref) => {
+  ({ tab, isFocused = true, onMarkDirty, onUpdateTabMeta, onOpenNewPdfTab, onNotify }, ref) => {
     const [pages, setPages] = useState<TiffPageEntry[]>([]);
     const [activePageId, setActivePageId] = useState<string | null>(null);
     const [selectedPageIds, setSelectedPageIds] = useState<Set<string>>(new Set());
@@ -403,6 +420,17 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
     const [showStampModal, setShowStampModal] = useState(false);
     const [pendingStampUrl, setPendingStampUrl] = useState<string | null>(null);
     const [pendingStampMeta, setPendingStampMeta] = useState<StampPlacementMeta | null>(null);
+    const [snapEnabled, setSnapEnabled] = useState<boolean>(() => loadSnapEnabled());
+    const clipboardAnnRef = useRef<Annotation | null>(null);
+
+    const toggleSnap = () => {
+      setSnapEnabled((prev) => {
+        const next = !prev;
+        saveSnapEnabled(next);
+        onNotify(next ? "Smart Layout Snap ON (hold Alt to bypass)" : "Smart Layout Snap OFF");
+        return next;
+      });
+    };
 
     const activateQuickStamp = (meta: StampPlacementMeta) => {
       if (tool === "imageStamp" && pendingStampMeta?.label === meta.label) {
@@ -469,28 +497,24 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
     }, [pages, annotations, onMarkDirty]);
 
     const handleUndo = useCallback(() => {
-      setUndoStack((prev) => {
-        if (!prev.length) return prev;
-        const last = prev[prev.length - 1];
-        setRedoStack((r) => [...r, { pages, annotations }]);
-        setPages(last.pages);
-        setAnnotations(last.annotations);
-        setSelectedId(null);
-        return prev.slice(0, -1);
-      });
-    }, [pages, annotations]);
+      if (undoStack.length === 0) return;
+      const last = undoStack[undoStack.length - 1];
+      setUndoStack((prev) => prev.slice(0, -1));
+      setRedoStack((r) => [...r, { pages, annotations }]);
+      setPages(last.pages);
+      setAnnotations(last.annotations);
+      setSelectedId(null);
+    }, [undoStack, pages, annotations]);
 
     const handleRedo = useCallback(() => {
-      setRedoStack((prev) => {
-        if (!prev.length) return prev;
-        const next = prev[prev.length - 1];
-        setUndoStack((u) => [...u, { pages, annotations }]);
-        setPages(next.pages);
-        setAnnotations(next.annotations);
-        setSelectedId(null);
-        return prev.slice(0, -1);
-      });
-    }, [pages, annotations]);
+      if (redoStack.length === 0) return;
+      const next = redoStack[redoStack.length - 1];
+      setRedoStack((prev) => prev.slice(0, -1));
+      setUndoStack((u) => [...u, { pages, annotations }]);
+      setPages(next.pages);
+      setAnnotations(next.annotations);
+      setSelectedId(null);
+    }, [redoStack, pages, annotations]);
 
     const activeIdx = Math.max(
       0,
@@ -837,6 +861,19 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
       }
     };
 
+    const getSessionDraft = useCallback(async () => {
+      try {
+        if (pages.length === 0) return { bytes: tab.bytes };
+        const canvases: HTMLCanvasElement[] = [];
+        for (const p of pages) {
+          canvases.push(await renderFullPageCanvas(p));
+        }
+        return { bytes: encodeMultiPageTiff(canvases, "color") };
+      } catch {
+        return { bytes: tab.bytes };
+      }
+    }, [pages, renderFullPageCanvas, tab.bytes]);
+
     useImperativeHandle(
       ref,
       () => ({
@@ -844,24 +881,77 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
         exportPdf: handleExportPdf,
         print: () => window.print(),
         toggleSidebar: () => setShowSidebar((s) => !s),
+        getSessionDraft,
       }),
-      [saveTiffDocument, handleExportPdf]
+      [saveTiffDocument, handleExportPdf, getSessionDraft]
     );
 
-    // Keyboard shortcuts inside TIFF/Fax editor
+    // Keyboard shortcuts inside TIFF/Fax editor (only when focused)
     useEffect(() => {
+      if (!isFocused) return;
       const onKey = (e: KeyboardEvent) => {
         const tag = (e.target as HTMLElement)?.tagName;
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        const ctrl = e.ctrlKey || e.metaKey;
+        const k = e.key.toLowerCase();
+
+        if (ctrl && k === "z") {
           e.preventDefault();
           if (e.shiftKey) handleRedo();
           else handleUndo();
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        if (ctrl && k === "y") {
           e.preventDefault();
           handleRedo();
+          return;
+        }
+        if (ctrl && (e.key === "=" || e.key === "+")) {
+          e.preventDefault();
+          setScale((v) => Math.min(3.5, Number((v + 0.15).toFixed(2))));
+          return;
+        }
+        if (ctrl && e.key === "-") {
+          e.preventDefault();
+          setScale((v) => Math.max(0.3, Number((v - 0.15).toFixed(2))));
+          return;
+        }
+        if (ctrl && e.key === "0") {
+          e.preventDefault();
+          setScale(1);
+          return;
+        }
+        if (ctrl && k === "d" && selectedId) {
+          e.preventDefault();
+          const orig = annotations.find((a) => a.id === selectedId);
+          if (orig) {
+            const cloneId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+            pushHistory();
+            setAnnotations((prev) => [...prev, cloneAnnotationWithOffset(orig, cloneId, 0.025, 0.025)]);
+            setSelectedId(cloneId);
+          }
+          return;
+        }
+        if (ctrl && k === "c" && selectedId) {
+          const orig = annotations.find((a) => a.id === selectedId);
+          if (orig) {
+            e.preventDefault();
+            clipboardAnnRef.current = orig;
+            onNotify("Copied annotation (Ctrl+V to paste)");
+          }
+          return;
+        }
+        if (ctrl && k === "v" && clipboardAnnRef.current) {
+          const orig = clipboardAnnRef.current;
+          const targetPageId = activePageId || pages[0]?.id || orig.pageId;
+          e.preventDefault();
+          const cloneId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+          pushHistory();
+          setAnnotations((prev) => [
+            ...prev,
+            cloneAnnotationWithOffset(orig, cloneId, 0.02, 0.02, targetPageId),
+          ]);
+          setSelectedId(cloneId);
           return;
         }
         if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
@@ -871,8 +961,21 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
           setSelectedId(null);
           return;
         }
-        if (e.ctrlKey || e.metaKey || e.altKey) return;
-        const k = e.key.toLowerCase();
+        if (selectedId && !ctrl && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+          const targetAnn = annotations.find((a) => a.id === selectedId);
+          if (targetAnn) {
+            e.preventDefault();
+            const step = e.shiftKey ? 0.015 : 0.0025;
+            const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+            const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+            pushHistory();
+            setAnnotations((prev) =>
+              prev.map((a) => (a.id === selectedId ? nudgeAnnotation(a, dx, dy) : a))
+            );
+          }
+          return;
+        }
+        if (ctrl || e.altKey) return;
         if (k === "v") setTool("select");
         else if (k === "h") setTool("hand");
         else if (k === "p") setTool("pen");
@@ -891,7 +994,7 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
       };
       window.addEventListener("keydown", onKey);
       return () => window.removeEventListener("keydown", onKey);
-    }, [selectedId, handleUndo, handleRedo, pushHistory]);
+    }, [isFocused, selectedId, annotations, activePageId, pages, handleUndo, handleRedo, pushHistory, onNotify]);
 
     const scrollToPage = (pageId: string) => {
       setActivePageId(pageId);
@@ -1036,6 +1139,18 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
               title="All Quick Stamps"
             >
               <Stamp size={14} />
+            </button>
+            <button
+              className={`icon-btn ${snapEnabled ? "active" : ""}`}
+              onClick={toggleSnap}
+              title={
+                snapEnabled
+                  ? "Smart Layout Snap is ON — snaps stamps & text to page layout & marks (hold Alt to bypass)"
+                  : "Smart Layout Snap is OFF — click to enable snapping"
+              }
+              style={{ fontSize: 11.5 }}
+            >
+              <Magnet size={14} /> Snap
             </button>
             <div className="divider-v" />
             <button
@@ -1316,9 +1431,12 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
                   selectedId={selectedId}
                   pendingStampUrl={pendingStampUrl}
                   pendingStampMeta={pendingStampMeta}
+                  snapEnabled={snapEnabled}
+                  layoutLines={ocrLinesByPage[entry.id]}
                   cropActive={cropPageId === entry.id}
                   cropRect={cropPageId === entry.id ? cropRect : null}
                   onCropChange={setCropRect}
+                  onBeginTransform={pushHistory}
                   onSelect={setSelectedId}
                   onAdd={(ann) => {
                     pushHistory();

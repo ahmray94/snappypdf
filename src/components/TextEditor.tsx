@@ -33,6 +33,7 @@ import { getExtension, pickSaveFile, writeFileBytes } from "../utils/tauriBridge
 
 interface TextEditorProps {
   tab: DocumentTab;
+  isFocused?: boolean;
   onMarkDirty: (dirty: boolean) => void;
   onUpdateTabMeta: (patch: Partial<DocumentTab>) => void;
   onOpenNewPdfTab: (title: string, bytes: Uint8Array) => void;
@@ -230,8 +231,9 @@ export const TextEditor = forwardRef<EditorHandle, TextEditorProps>(
         exportPdf: handleExportPdf,
         print: () => window.print(),
         toggleSearch: () => setShowSearch((s) => !s),
+        getSessionDraft: async () => ({ draftText: content }),
       }),
-      [handleSave, handleExportPdf]
+      [handleSave, handleExportPdf, content]
     );
 
     return (

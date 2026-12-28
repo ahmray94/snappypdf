@@ -16,6 +16,7 @@ import {
   SheetData,
   WatermarkConfig,
 } from "../types/document";
+import { PptxPresentation } from "./pptxIO";
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace("#", "").trim();
@@ -1109,5 +1110,241 @@ export async function sheetsToPdfBytes(
     pdfDoc.addPage([pageW, pageH]);
   }
 
+  return await pdfDoc.save();
+}
+
+export async function pptxSlidesToPdfBytes(pres: PptxPresentation): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const fontCache = new Map<string, PDFFont>();
+
+  const pageW = Math.max(360, pres.widthPt);
+  const pageH = Math.max(240, pres.heightPt);
+
+  for (const slide of pres.slides) {
+    const page = pdfDoc.addPage([pageW, pageH]);
+
+    // Slide background color
+    page.drawRectangle({
+      x: 0,
+      y: 0,
+      width: pageW,
+      height: pageH,
+      color: pdfColor(slide.bgColor || "#ffffff"),
+    });
+
+    // Slide background image (if present)
+    if (slide.bgImageUrl) {
+      try {
+        const { bytes, isPng } = dataUrlToBytes(slide.bgImageUrl);
+        const img = isPng ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
+        page.drawImage(img, { x: 0, y: 0, width: pageW, height: pageH });
+      } catch {
+        // fallback to solid background
+      }
+    }
+
+    for (const el of slide.elements) {
+      const ex = el.x * pageW;
+      const ew = el.w * pageW;
+      const eh = el.h * pageH;
+      const eyBottom = pageH - el.y * pageH - eh;
+
+      if (el.kind === "image") {
+        try {
+          const { bytes, isPng } = dataUrlToBytes(el.dataUrl);
+          const img = isPng ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
+          page.drawImage(img, { x: ex, y: eyBottom, width: ew, height: eh });
+        } catch {
+          // skip unsupported image format (e.g. webp/gif) cleanly
+        }
+        continue;
+      }
+
+      if (el.kind === "line") {
+        const sx = (el.flipH ? el.x + el.w : el.x) * pageW;
+        const sy = pageH - (el.flipV ? el.y + el.h : el.y) * pageH;
+        const dx = (el.flipH ? el.x : el.x + el.w) * pageW;
+        const dy = pageH - (el.flipV ? el.y : el.y + el.h) * pageH;
+        const col = pdfColor(el.color);
+        const thick = Math.max(1, el.widthPt);
+        page.drawLine({
+          start: { x: sx, y: sy },
+          end: { x: dx, y: dy },
+          thickness: thick,
+          color: col,
+          lineCap: LineCapStyle.Round,
+        });
+        if (el.hasEndArrow) {
+          const angle = Math.atan2(dy - sy, dx - sx);
+          const headLen = Math.max(8, thick * 4);
+          page.drawLine({
+            start: { x: dx, y: dy },
+            end: {
+              x: dx + Math.cos(angle + Math.PI * 0.82) * headLen,
+              y: dy + Math.sin(angle + Math.PI * 0.82) * headLen,
+            },
+            thickness: thick,
+            color: col,
+            lineCap: LineCapStyle.Round,
+          });
+          page.drawLine({
+            start: { x: dx, y: dy },
+            end: {
+              x: dx + Math.cos(angle - Math.PI * 0.82) * headLen,
+              y: dy + Math.sin(angle - Math.PI * 0.82) * headLen,
+            },
+            thickness: thick,
+            color: col,
+            lineCap: LineCapStyle.Round,
+          });
+        }
+        continue;
+      }
+
+      if (el.kind === "table") {
+        const rowCount = Math.max(1, el.rows.length);
+        const rowH = Math.max(18, eh / rowCount);
+        const colWidths = el.colFractions.map((f) => f * ew);
+        let curYTop = pageH - el.y * pageH;
+
+        for (let r = 0; r < el.rows.length; r++) {
+          let curX = ex;
+          for (let c = 0; c < el.rows[r].length; c++) {
+            const cell = el.rows[r][c];
+            const cw = colWidths[c] || ew / Math.max(1, el.rows[r].length);
+            if (!cell.merged) {
+              const spanW =
+                cell.colSpan && cell.colSpan > 1
+                  ? colWidths.slice(c, c + cell.colSpan).reduce((a, b) => a + b, 0) || cw
+                  : cw;
+              const bg = cell.fillColor
+                ? pdfColor(cell.fillColor)
+                : r === 0
+                ? rgb(0.9, 0.92, 0.95)
+                : rgb(1, 1, 1);
+              page.drawRectangle({
+                x: curX,
+                y: curYTop - rowH,
+                width: spanW,
+                height: rowH,
+                color: bg,
+                borderColor: rgb(0.78, 0.81, 0.86),
+                borderWidth: 0.6,
+              });
+              const cellText = sanitizeWinAnsi(
+                cell.paragraphs
+                  .map((p) => p.runs.map((run) => run.text).join(""))
+                  .join(" ")
+                  .trim()
+              );
+              if (cellText) {
+                const firstRun = cell.paragraphs[0]?.runs[0];
+                const font = await getEmbeddedFont(
+                  pdfDoc,
+                  fontCache,
+                  "Helvetica",
+                  Boolean(firstRun?.bold || r === 0),
+                  Boolean(firstRun?.italic)
+                );
+                const sz = Math.min(11, firstRun?.fontSizePt || 10);
+                const wrapped = wrapTextLines(cellText, font, sz, spanW - 8);
+                const line = wrapped[0] || "";
+                if (line) {
+                  page.drawText(line, {
+                    x: curX + 4,
+                    y: curYTop - rowH / 2 - sz * 0.35,
+                    size: sz,
+                    font,
+                    color: pdfColor(firstRun?.color || "#111827"),
+                  });
+                }
+              }
+            }
+            curX += cw;
+          }
+          curYTop -= rowH;
+        }
+        continue;
+      }
+
+      // Shape / Text box
+      if (el.fillColor || (el.borderColor && el.borderWidthPt)) {
+        if (el.presetGeom === "ellipse" || el.presetGeom === "oval") {
+          page.drawEllipse({
+            x: ex + ew / 2,
+            y: eyBottom + eh / 2,
+            xScale: ew / 2,
+            yScale: eh / 2,
+            color: el.fillColor ? pdfColor(el.fillColor) : undefined,
+            opacity: el.fillOpacity !== undefined ? el.fillOpacity : 1,
+            borderColor: el.borderColor ? pdfColor(el.borderColor) : undefined,
+            borderWidth: el.borderWidthPt || 0,
+          });
+        } else {
+          page.drawRectangle({
+            x: ex,
+            y: eyBottom,
+            width: ew,
+            height: eh,
+            color: el.fillColor ? pdfColor(el.fillColor) : undefined,
+            opacity: el.fillOpacity !== undefined ? el.fillOpacity : 1,
+            borderColor: el.borderColor ? pdfColor(el.borderColor) : undefined,
+            borderWidth: el.borderWidthPt || 0,
+          });
+        }
+      }
+
+      // Draw text paragraphs inside the shape
+      const padX = 8;
+      const padY = 6;
+      const innerW = Math.max(20, ew - padX * 2);
+      let cursorY = pageH - el.y * pageH - padY;
+
+      for (const p of el.paragraphs) {
+        const rawText = p.runs.map((r) => r.text).join("");
+        const fullText = p.bullet ? `${p.bullet} ${rawText}` : rawText;
+        const firstRun = p.runs.find((r) => r.text.trim()) || p.runs[0];
+        const sz = Math.max(7, Math.min(64, firstRun?.fontSizePt || (el.isTitle ? 30 : 14)));
+        const font = await getEmbeddedFont(
+          pdfDoc,
+          fontCache,
+          "Helvetica",
+          Boolean(firstRun?.bold),
+          Boolean(firstRun?.italic)
+        );
+        const color = pdfColor(firstRun?.color || "#111827");
+        const indent = (p.level || 0) * 14;
+        const lines = wrapTextLines(fullText, font, sz, Math.max(20, innerW - indent));
+        const lineH = sz * 1.26;
+
+        for (const line of lines) {
+          if (cursorY - sz < eyBottom - 4) break;
+          if (line.trim()) {
+            let drawX = ex + padX + indent;
+            if (p.align === "center" || p.align === "right") {
+              const lw = font.widthOfTextAtSize(line, sz);
+              drawX =
+                p.align === "center"
+                  ? ex + padX + (innerW - lw) / 2
+                  : ex + ew - padX - lw;
+            }
+            page.drawText(line, {
+              x: drawX,
+              y: cursorY - sz,
+              size: sz,
+              font,
+              color,
+            });
+          }
+          cursorY -= lineH;
+        }
+        cursorY -= sz * 0.22;
+      }
+    }
+  }
+
+  if (pdfDoc.getPageCount() === 0) {
+    pdfDoc.addPage([pageW, pageH]);
+  }
   return await pdfDoc.save();
 }

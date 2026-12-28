@@ -1,6 +1,6 @@
 # SnappyPDF
 
-A fast, lightweight, clutter-free Windows desktop all-in-one viewer & editor for **PDF**, **Multi-Page TIFF / Fax**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, **Notes / Markdown / RTF / JSON**, and **Images** — built with **Tauri v2 (Rust + React/TypeScript)**.
+A fast, lightweight, clutter-free Windows desktop all-in-one viewer & editor for **PDF**, **Multi-Page TIFF / Fax**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, **PowerPoint (`.pptx`)**, **Notes / Markdown / RTF / JSON**, and **Images** — built with **Tauri v2 (Rust + React/TypeScript)**.
 
 > Tiny standalone Windows installer (~2.2 MB) and portable `.exe` (~4.4 MB) with zero Python or runtime dependencies required on Windows 10/11.
 
@@ -23,12 +23,15 @@ A fast, lightweight, clutter-free Windows desktop all-in-one viewer & editor for
 - **Built-In Offline Windows OCR:** Native `Windows.Media.Ocr` integration (zero extra installer bloat!) to extract copyable text or create searchable PDFs from scanned PDFs, TIFF faxes, and images
 - **Two-Page Facing View:** Book / spread reading mode with optional standalone cover page
 - **Cryptographic Digital Certificate Signing (PFX / PKCS#7):** Sign PDFs with any `.pfx` / `.p12` certificate (or generate a self-signed 2048-bit RSA `.pfx` certificate right inside SnappyPDF), embed a real `adbe.pkcs7.detached` SHA-256 signature + optional visual seal, and verify signed PDFs automatically on open
-- **Built-In GitHub Auto-Updater:** Automatically checks GitHub Releases for newer versions and downloads/launches the Windows installer in one click
+- **Seamless In-Place Upgrades & Session Recovery:** Windows installer automatically detects and replaces older NSIS/MSI versions while keeping your preferences (theme, Snap toggle, Recent Files), open saved tabs, Split View layout, and unsaved drafts safely stored in `%LOCALAPPDATA%\com.snappypdf.app`
+- **Built-In GitHub Auto-Updater:** Automatically checks GitHub Releases for newer versions, checkpoints all open/unsaved documents, and downloads/launches the Windows installer in one click
 - **Sign & Stamp:** Draw or type reusable signatures, **one-click top-toolbar Checklist Stamps** (`[✓]` Check Box, `[✗]` X Box for rapid checklist marking, and `IN PROGRESS`), **Quick Stamps** (`APPROVED`, `PAID`, `CONFIDENTIAL`, `DRAFT`, `RECEIVED + Date`, custom stamps), and insert PNG/JPG image stamps
 - **Watermarks & Page Numbers:** Add diagonal/horizontal watermarks and automatic `Page X of Y` headers/footers across all pages (with cover-page skip)
 - **Compress & Password Protect:** One-click **Compress PDF** (Email / Balanced / High Quality presets) and **128-bit Password Protect** (with print/copy/edit permissions + unlock prompt when opening encrypted PDFs)
 - **Page Organizer & Bookmarks (`Ctrl+B`):** Thumbnail sidebar + **PDF Bookmarks / Outline** table of contents, drag-to-reorder thumbnails, `Ctrl+Click` / `Shift+Click` multi-page selection, rotate single or all pages 90°, **Split by Page Range** (`1-3, 4-10, 11-15` or every N pages), **Merge PDFs**, and **Extract Pages**
-- **Batch Convert & Combine (IrfanView-Style):** Queue files or an entire folder of TIFF faxes, images, Word docs, Excel sheets, and PDFs → combine into one ordered PDF or batch-convert each file to PDF in one click
+- **Two-Way PDF Conversions:** Convert any PDF (including scanned PDFs via automatic offline OCR!) back into **editable Word (`.docx`)**, **editable Excel (`.xlsx`)** with detected tables & currency/percent cells, or **PNG / JPG images** (150 / 200 / 300 DPI)
+- **Direct Windows Scanner Support (WIA → Searchable PDF):** Click **Scan** on the Home screen or top bar to scan single flatbed pages or multi-page ADF feeder stacks straight from any office scanner — with auto-clean paper, auto-straighten/deskew, and automatic offline Windows OCR into a searchable PDF
+- **Batch Convert & Combine (IrfanView-Style):** Queue files or an entire folder of TIFF faxes, images, Word docs, Excel sheets, PowerPoint decks, Text/MD/RTF, and PDFs → combine into one ordered PDF or batch-convert each file to PDF in one click
 - Full Undo/Redo (`Ctrl+Z` / `Ctrl+Y`) and genuine `.pdf` saving via `pdf-lib`
 
 ### Multi-Page TIFF & Fax Viewer / Editor (IrfanView-Style)
@@ -56,6 +59,11 @@ A fast, lightweight, clutter-free Windows desktop all-in-one viewer & editor for
 - Cell formatting (bold, italic, text & fill colors, alignment, Currency `$` / Percent `%` / Number formats), **resizable & auto-fit columns**, **Freeze Header Row**, Find & Replace (`Ctrl+F`), sort, filter, and sheet rename/duplicate/delete
 - Save back to `.xlsx` / `.csv` or **Convert to PDF** (preserving styles and column widths) in one click
 
+### PowerPoint (`.pptx`) Viewer, Presenter & PDF Converter
+- Opens `.pptx` slide decks natively with **slide thumbnail sidebar (`Ctrl+B`)**, theme colors, layout placeholders, shapes, tables, embedded images, and selectable text
+- **Full-Screen Presenter Mode (`F5`)** with keyboard/click slide navigation, live elapsed timer, **Blackout Screen (`B`)**, and floating **Speaker Notes (`N`)**
+- Collapsible **Speaker Notes drawer**, slide & notes **Search (`Ctrl+F`)**, clean slide-per-page **Printing (`Ctrl+P`)**, and one-click **Convert to Vector PDF** (also supported in Batch Convert & Combine)
+
 ### Notes, Markdown, RTF & Code Editor (`.txt`, `.md`, `.rtf`, `.json`, `.log`)
 - Replaces Notepad/WordPad in the same tabbed workspace — opens and saves `.txt`, `.md`, `.rtf`, `.json`, `.log`, and common text/config files
 - Live **Markdown Split Preview**, one-click **JSON Format / Minify & Validator**, Find & Replace (`Ctrl+F`), line numbers, word wrap, monospace toggle, and **Convert to PDF** in one click
@@ -70,9 +78,15 @@ A fast, lightweight, clutter-free Windows desktop all-in-one viewer & editor for
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |
 | `Ctrl+P` | Print |
 | `Ctrl+W` | Close active tab |
-| `Ctrl+F` | Find / Find & Replace in PDF, Word, Excel, or Text |
-| `Ctrl+B` | Toggle PDF page organizer sidebar |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
+| `Ctrl+F` | Find / Find & Replace in PDF, Word, Excel, PowerPoint, or Text |
+| `Ctrl+B` | Toggle PDF, TIFF, or PowerPoint sidebar |
+| `F5` | Start Full-Screen PowerPoint Presentation (`B` blackout, `N` notes, `Esc` exit) |
+| `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Undo / Redo (works across PDF, TIFF, Image, Word, Excel, Text — including moves, resizes, and new text boxes) |
+| `Ctrl+D` | Duplicate selected text box, stamp, or shape |
+| `Ctrl+C` / `Ctrl+V` | Copy / Paste selected annotation (or text / Excel cells) |
+| `Arrow` / `Shift+Arrow` | Fine-nudge selected text box, stamp, or checkmark |
+| `Ctrl++` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Reset Zoom |
+| `Alt` (hold while dragging) | Temporarily bypass Smart Layout Snap |
 | `V` / `H` | Select tool / Hand (Pan) tool |
 | `P` / `M` | Freehand Pen / Highlighter |
 | `T` / `E` / `R` | Add Text / Edit Text (Whiteout) / Redact |

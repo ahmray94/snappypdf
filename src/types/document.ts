@@ -1,4 +1,4 @@
-export type DocKind = "pdf" | "tiff" | "image" | "docx" | "xlsx" | "text";
+export type DocKind = "pdf" | "tiff" | "image" | "docx" | "xlsx" | "text" | "pptx";
 
 export type ToolType =
   | "select"

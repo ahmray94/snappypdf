@@ -13,6 +13,7 @@ import {
   Crop,
   FlipHorizontal2,
   FlipVertical2,
+  Magnet,
   Redo2,
   RotateCw,
   ScanText,
@@ -45,9 +46,16 @@ import {
   runOcrOnPngBytes,
   writeFileBytes,
 } from "../utils/tauriBridge";
+import {
+  cloneAnnotationWithOffset,
+  loadSnapEnabled,
+  nudgeAnnotation,
+  saveSnapEnabled,
+} from "../utils/snapGuides";
 
 interface ImageEditorProps {
   tab: DocumentTab;
+  isFocused?: boolean;
   onMarkDirty: (dirty: boolean) => void;
   onUpdateTabMeta: (patch: Partial<DocumentTab>) => void;
   onOpenNewPdfTab: (title: string, bytes: Uint8Array) => void;
@@ -67,7 +75,7 @@ const DEFAULT_STYLE: ToolStyle = {
 };
 
 export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
-  ({ tab, onMarkDirty, onUpdateTabMeta, onOpenNewPdfTab, onNotify }, ref) => {
+  ({ tab, isFocused = true, onMarkDirty, onUpdateTabMeta, onOpenNewPdfTab, onNotify }, ref) => {
     const [imgEl, setImgEl] = useState<HTMLImageElement | null>(null);
     const [rotation, setRotation] = useState(0);
     const [flipH, setFlipH] = useState(false);
@@ -92,6 +100,17 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
     const [showStampModal, setShowStampModal] = useState(false);
     const [pendingStampUrl, setPendingStampUrl] = useState<string | null>(null);
     const [pendingStampMeta, setPendingStampMeta] = useState<StampPlacementMeta | null>(null);
+    const [snapEnabled, setSnapEnabled] = useState<boolean>(() => loadSnapEnabled());
+    const clipboardAnnRef = useRef<Annotation | null>(null);
+
+    const toggleSnap = () => {
+      setSnapEnabled((prev) => {
+        const next = !prev;
+        saveSnapEnabled(next);
+        onNotify(next ? "Smart Layout Snap ON (hold Alt to bypass)" : "Smart Layout Snap OFF");
+        return next;
+      });
+    };
 
     const activateQuickStamp = (meta: StampPlacementMeta) => {
       if (tool === "imageStamp" && pendingStampMeta?.label === meta.label) {
@@ -115,9 +134,124 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
     const baseCanvasRef = useRef<HTMLCanvasElement>(null);
     const viewportRef = useRef<HTMLDivElement>(null);
 
+    const handleUndo = useCallback(() => {
+      if (undoStack.length === 0) return;
+      const last = undoStack[undoStack.length - 1];
+      setUndoStack((prev) => prev.slice(0, -1));
+      setRedoStack((r) => [...r, annotations]);
+      setAnnotations(last);
+      setSelectedId(null);
+    }, [undoStack, annotations]);
+
+    const handleRedo = useCallback(() => {
+      if (redoStack.length === 0) return;
+      const next = redoStack[redoStack.length - 1];
+      setRedoStack((prev) => prev.slice(0, -1));
+      setUndoStack((u) => [...u, annotations]);
+      setAnnotations(next);
+      setSelectedId(null);
+    }, [redoStack, annotations]);
+
     useEffect(() => {
+      if (!isFocused) return;
       const onKey = (e: KeyboardEvent) => {
-        if (e.key === "Escape") {
+        const tag = (e.target as HTMLElement)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        const ctrl = e.ctrlKey || e.metaKey;
+        const k = e.key.toLowerCase();
+
+        if (ctrl && k === "z") {
+          e.preventDefault();
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+          return;
+        }
+        if (ctrl && k === "y") {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+        if (ctrl && (e.key === "=" || e.key === "+")) {
+          e.preventDefault();
+          setScale((s) => Math.min(4, Number((s + 0.15).toFixed(2))));
+          return;
+        }
+        if (ctrl && e.key === "-") {
+          e.preventDefault();
+          setScale((s) => Math.max(0.15, Number((s - 0.15).toFixed(2))));
+          return;
+        }
+        if (ctrl && e.key === "0") {
+          e.preventDefault();
+          setScale(1);
+          return;
+        }
+        if (ctrl && k === "d" && selectedId) {
+          e.preventDefault();
+          const orig = annotations.find((a) => a.id === selectedId);
+          if (orig) {
+            const cloneId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+            setUndoStack((u) => [...u.slice(-30), annotations]);
+            setRedoStack([]);
+            onMarkDirty(true);
+            setAnnotations((prev) => [...prev, cloneAnnotationWithOffset(orig, cloneId, 0.025, 0.025)]);
+            setSelectedId(cloneId);
+          }
+          return;
+        }
+        if (ctrl && k === "c" && selectedId) {
+          const orig = annotations.find((a) => a.id === selectedId);
+          if (orig) {
+            e.preventDefault();
+            clipboardAnnRef.current = orig;
+            onNotify("Copied annotation (Ctrl+V to paste)");
+          }
+          return;
+        }
+        if (ctrl && k === "v" && clipboardAnnRef.current) {
+          const orig = clipboardAnnRef.current;
+          e.preventDefault();
+          const cloneId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+          setUndoStack((u) => [...u.slice(-30), annotations]);
+          setRedoStack([]);
+          onMarkDirty(true);
+          setAnnotations((prev) => [...prev, cloneAnnotationWithOffset(orig, cloneId, 0.02, 0.02)]);
+          setSelectedId(cloneId);
+          return;
+        }
+        if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
+          e.preventDefault();
+          setUndoStack((u) => [...u.slice(-30), annotations]);
+          setRedoStack([]);
+          onMarkDirty(true);
+          setAnnotations((prev) => prev.filter((a) => a.id !== selectedId));
+          setSelectedId(null);
+          return;
+        }
+        if (selectedId && !ctrl && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) {
+          const targetAnn = annotations.find((a) => a.id === selectedId);
+          if (targetAnn) {
+            e.preventDefault();
+            const step = e.shiftKey ? 0.015 : 0.0025;
+            const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+            const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+            setUndoStack((u) => [...u.slice(-30), annotations]);
+            setRedoStack([]);
+            onMarkDirty(true);
+            setAnnotations((prev) =>
+              prev.map((a) => (a.id === selectedId ? nudgeAnnotation(a, dx, dy) : a))
+            );
+          }
+          return;
+        }
+        if (ctrl || e.altKey) return;
+        if (k === "v") setTool("select");
+        else if (k === "h") setTool("hand");
+        else if (k === "p") setTool("pen");
+        else if (k === "m") setTool("highlighter");
+        else if (k === "t") setTool("text");
+        else if (k === "x") setTool("eraser");
+        else if (k === "escape") {
           setTool("select");
           setPendingStampMeta(null);
           setSelectedId(null);
@@ -127,7 +261,7 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
       };
       window.addEventListener("keydown", onKey);
       return () => window.removeEventListener("keydown", onKey);
-    }, []);
+    }, [isFocused, selectedId, annotations, handleUndo, handleRedo, onMarkDirty, onNotify]);
 
     useEffect(() => {
       const vp = viewportRef.current;
@@ -417,14 +551,26 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
       }
     };
 
+    const getSessionDraft = useCallback(async () => {
+      try {
+        if (!imgEl) return { bytes: tab.bytes };
+        const canvas = await renderFlattenedCanvas();
+        const bytes = await canvasToPngBytes(canvas);
+        return { bytes };
+      } catch {
+        return { bytes: tab.bytes };
+      }
+    }, [imgEl, renderFlattenedCanvas, tab.bytes]);
+
     useImperativeHandle(
       ref,
       () => ({
         save: handleSave,
         exportPdf: handleExportPdf,
         print: () => window.print(),
+        getSessionDraft,
       }),
-      [handleSave, handleExportPdf]
+      [handleSave, handleExportPdf, getSessionDraft]
     );
 
     const handleInsertImageStamp = async () => {
@@ -448,31 +594,17 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
           <div className="subbar-group">
             <button
               className="icon-btn"
-              onClick={() => {
-                setUndoStack((prev) => {
-                  if (!prev.length) return prev;
-                  setRedoStack((r) => [...r, annotations]);
-                  setAnnotations(prev[prev.length - 1]);
-                  return prev.slice(0, -1);
-                });
-              }}
+              onClick={handleUndo}
               disabled={undoStack.length === 0}
-              title="Undo"
+              title="Undo (Ctrl+Z)"
             >
               <Undo2 size={15} />
             </button>
             <button
               className="icon-btn"
-              onClick={() => {
-                setRedoStack((prev) => {
-                  if (!prev.length) return prev;
-                  setUndoStack((u) => [...u, annotations]);
-                  setAnnotations(prev[prev.length - 1]);
-                  return prev.slice(0, -1);
-                });
-              }}
+              onClick={handleRedo}
               disabled={redoStack.length === 0}
-              title="Redo"
+              title="Redo (Ctrl+Y / Ctrl+Shift+Z)"
             >
               <Redo2 size={15} />
             </button>
@@ -507,6 +639,18 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
               title="All Quick Stamps"
             >
               <Stamp size={14} />
+            </button>
+            <button
+              className={`icon-btn ${snapEnabled ? "active" : ""}`}
+              onClick={toggleSnap}
+              title={
+                snapEnabled
+                  ? "Smart Layout Snap is ON — snaps stamps & text to layout & other marks (hold Alt to bypass)"
+                  : "Smart Layout Snap is OFF — click to enable snapping"
+              }
+              style={{ fontSize: 11.5 }}
+            >
+              <Magnet size={14} /> Snap
             </button>
             <div className="divider-v" />
             <button
@@ -721,6 +865,9 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
                 selectedId={selectedId}
                 pendingStampUrl={pendingStampUrl}
                 pendingStampMeta={pendingStampMeta}
+                snapEnabled={snapEnabled}
+                layoutLines={ocrLines}
+                onBeginTransform={pushHistory}
                 onSelect={setSelectedId}
                 onAdd={(ann) => {
                   pushHistory();

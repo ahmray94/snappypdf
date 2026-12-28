@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Check, Droplets, Lock, Minimize, Scissors, X } from "lucide-react";
+import { Check, Droplets, Image as ImageIcon, Lock, Minimize, Scissors, X } from "lucide-react";
 import { PageNumberConfig, PageNumberPosition, WatermarkConfig } from "../types/document";
 import { parsePageRanges } from "../utils/pdfExport";
 
@@ -567,6 +567,146 @@ export const SplitPdfModal: React.FC<{
             onClick={() => onSplit(previewRanges, true)}
           >
             <Scissors size={14} /> {busy ? "Splitting..." : "Save to Folder"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- Export PDF Pages to PNG / JPG Modal ---------- */
+export const ExportImagesModal: React.FC<{
+  totalPages: number;
+  currentPageIndex: number;
+  selectedCount: number;
+  busy: boolean;
+  progressText?: string;
+  onClose: () => void;
+  onExport: (opts: {
+    format: "png" | "jpg";
+    dpi: number;
+    scope: "all" | "current" | "selected" | "custom";
+    customRange: string;
+  }) => void;
+}> = ({ totalPages, currentPageIndex, selectedCount, busy, progressText, onClose, onExport }) => {
+  const [format, setFormat] = useState<"png" | "jpg">("png");
+  const [dpi, setDpi] = useState<number>(200);
+  const [scope, setScope] = useState<"all" | "current" | "selected" | "custom">(
+    selectedCount > 0 ? "selected" : "all"
+  );
+  const [customRange, setCustomRange] = useState(`1-${totalPages}`);
+
+  return (
+    <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
+      <div className="modal-card" style={{ width: 470 }} onClick={(e) => e.stopPropagation()}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <ImageIcon size={17} color="var(--accent)" />
+            <h3 style={{ fontSize: 16, fontWeight: 700 }}>Export PDF Pages to Images</h3>
+          </div>
+          <button className="mini-icon-btn" onClick={onClose} disabled={busy}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12, fontWeight: 600 }}>
+            Image Format
+            <select
+              className="subbar-select"
+              style={{ height: 32 }}
+              value={format}
+              onChange={(e) => setFormat(e.target.value as "png" | "jpg")}
+              disabled={busy}
+            >
+              <option value="png">PNG (Lossless / Sharp Text)</option>
+              <option value="jpg">JPG (Smaller File Size)</option>
+            </select>
+          </label>
+          <label style={{ display: "flex", flexDirection: "column", gap: 5, fontSize: 12, fontWeight: 600 }}>
+            Resolution
+            <select
+              className="subbar-select"
+              style={{ height: 32 }}
+              value={dpi}
+              onChange={(e) => setDpi(Number(e.target.value))}
+              disabled={busy}
+            >
+              <option value={150}>150 DPI (Standard / Web)</option>
+              <option value={200}>200 DPI (Crisp Office)</option>
+              <option value={300}>300 DPI (Print Quality)</option>
+            </select>
+          </label>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
+          <span style={{ fontWeight: 600, fontSize: 12 }}>Pages to Export</span>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button
+              className={`icon-btn ${scope === "all" ? "active" : ""}`}
+              onClick={() => setScope("all")}
+              disabled={busy}
+            >
+              All ({totalPages})
+            </button>
+            <button
+              className={`icon-btn ${scope === "current" ? "active" : ""}`}
+              onClick={() => setScope("current")}
+              disabled={busy}
+            >
+              Current (Page {currentPageIndex + 1})
+            </button>
+            {selectedCount > 0 && (
+              <button
+                className={`icon-btn ${scope === "selected" ? "active" : ""}`}
+                onClick={() => setScope("selected")}
+                disabled={busy}
+              >
+                Selected ({selectedCount})
+              </button>
+            )}
+            <button
+              className={`icon-btn ${scope === "custom" ? "active" : ""}`}
+              onClick={() => setScope("custom")}
+              disabled={busy}
+            >
+              Custom Range
+            </button>
+          </div>
+          {scope === "custom" && (
+            <input
+              type="text"
+              placeholder="e.g. 1-3, 5, 8-10"
+              value={customRange}
+              onChange={(e) => setCustomRange(e.target.value)}
+              style={{
+                height: 32,
+                borderRadius: 8,
+                border: "1px solid var(--border)",
+                background: "var(--bg-subtle)",
+                padding: "0 10px",
+                fontSize: 12.5,
+                outline: "none",
+                userSelect: "text",
+              }}
+            />
+          )}
+        </div>
+
+        {progressText && (
+          <div style={{ fontSize: 12, color: "var(--accent)", fontWeight: 600 }}>{progressText}</div>
+        )}
+
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <button className="icon-btn" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+          <button
+            className="icon-btn primary"
+            disabled={busy}
+            onClick={() => onExport({ format, dpi, scope, customRange })}
+          >
+            <ImageIcon size={14} /> {busy ? "Exporting..." : "Choose Folder & Export"}
           </button>
         </div>
       </div>

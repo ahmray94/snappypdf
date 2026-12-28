@@ -52,6 +52,7 @@ import { getExtension, pickSaveFile, writeFileBytes } from "../utils/tauriBridge
 
 interface ExcelEditorProps {
   tab: DocumentTab;
+  isFocused?: boolean;
   onMarkDirty: (dirty: boolean) => void;
   onUpdateTabMeta: (patch: Partial<DocumentTab>) => void;
   onOpenNewPdfTab: (title: string, bytes: Uint8Array) => void;
@@ -612,7 +613,8 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
 
       if (ctrl && k === "z") {
         e.preventDefault();
-        handleUndo();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
         return;
       }
       if (ctrl && k === "y") {
@@ -740,8 +742,9 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
         exportPdf: handleExportPdf,
         print: () => window.print(),
         toggleSearch: () => setShowSearch((s) => !s),
+        getSessionDraft: async () => ({ draftSheets: sheets }),
       }),
-      [handleSave, handleExportPdf]
+      [handleSave, handleExportPdf, sheets]
     );
 
     const filterLower = filterText.trim().toLowerCase();

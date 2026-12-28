@@ -41,6 +41,7 @@ export function detectDocKind(filename: string): DocKind | null {
   if (["png", "jpg", "jpeg", "webp", "bmp", "gif"].includes(ext)) return "image";
   if (ext === "docx") return "docx";
   if (["xlsx", "xls", "csv"].includes(ext)) return "xlsx";
+  if (ext === "pptx") return "pptx";
   if (TEXT_EXTENSIONS.includes(ext)) return "text";
   return null;
 }
@@ -100,6 +101,7 @@ export async function pickOpenFiles(
               "xlsx",
               "xls",
               "csv",
+              "pptx",
               "txt",
               "md",
               "markdown",
@@ -118,6 +120,7 @@ export async function pickOpenFiles(
           { name: "TIFF & Fax Files", extensions: ["tif", "tiff"] },
           { name: "Word Documents", extensions: ["docx"] },
           { name: "Excel & CSV", extensions: ["xlsx", "xls", "csv"] },
+          { name: "PowerPoint Presentations", extensions: ["pptx"] },
           { name: "Text, Markdown & RTF", extensions: TEXT_EXTENSIONS },
           { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] },
         ];
@@ -229,6 +232,38 @@ export async function openExternalUrl(url: string): Promise<void> {
     }
   }
   window.open(url, "_blank", "noopener,noreferrer");
+}
+
+export interface WiaScannerInfo {
+  id: string;
+  name: string;
+  manufacturer: string;
+}
+
+export async function listWiaScanners(): Promise<WiaScannerInfo[]> {
+  if (!isTauriEnv()) return [];
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<WiaScannerInfo[]>("list_wia_scanners");
+}
+
+export async function scanWiaPages(opts: {
+  deviceId: string | null;
+  dpi: number;
+  colorMode: "color" | "gray" | "bw";
+  source: "flatbed" | "feeder";
+  useDialog: boolean;
+}): Promise<string[]> {
+  if (!isTauriEnv()) {
+    throw new Error("Direct Windows scanner support requires the SnappyPDF Windows desktop app.");
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<string[]>("scan_wia_pages", {
+    deviceId: opts.deviceId,
+    dpi: opts.dpi,
+    colorMode: opts.colorMode,
+    source: opts.source,
+    useDialog: opts.useDialog,
+  });
 }
 
 export async function getStartupFiles(): Promise<string[]> {

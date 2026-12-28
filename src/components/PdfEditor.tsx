@@ -18,8 +18,12 @@ import {
   CopyPlus,
   Droplets,
   FilePlus2,
+  FileSpreadsheet,
+  FileText,
   Files,
+  Image as ImageIcon,
   Lock,
+  Magnet,
   Maximize2,
   Minimize,
   Minimize2,
@@ -50,6 +54,7 @@ import {
   PdfFormField,
   PdfOutlineNode,
   PdfTextSpan,
+  SheetData,
   StampPlacementMeta,
   ToolStyle,
   ToolType,
@@ -69,12 +74,18 @@ import { OcrModal } from "./OcrModal";
 import {
   CompressPdfModal,
   CompressPreset,
+  ExportImagesModal,
   ProtectPdfModal,
   SplitPdfModal,
   WatermarkPageNumModal,
 } from "./PdfToolsModals";
 import { PdfFormOverlay, PdfTextOverlay } from "./PdfInteractiveOverlays";
-import { buildEditedPdfBytes, compressCanvasesToPdfBytes } from "../utils/pdfExport";
+import { buildEditedPdfBytes, compressCanvasesToPdfBytes, parsePageRanges } from "../utils/pdfExport";
+import {
+  extractSpansFromPdfPage,
+  spansByPageToExcelSheets,
+  spansByPageToWordHtml,
+} from "../utils/pdfConvert";
 import { encryptPdfBytes } from "../utils/pdfSecurity";
 import {
   SignatureVerifyResult,
@@ -89,6 +100,13 @@ import {
   runOcrOnPngBytes,
   writeFileBytes,
 } from "../utils/tauriBridge";
+import {
+  cloneAnnotationWithOffset,
+  isBoxAnnotation,
+  loadSnapEnabled,
+  saveSnapEnabled,
+} from "../utils/snapGuides";
+import { SessionDraftPayload } from "../utils/sessionStore";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -98,13 +116,17 @@ export interface EditorHandle {
   print: () => void;
   toggleSearch?: () => void;
   toggleSidebar?: () => void;
+  getSessionDraft?: () => Promise<SessionDraftPayload | null>;
 }
 
 interface PdfEditorProps {
   tab: DocumentTab;
+  isFocused?: boolean;
   onMarkDirty: (dirty: boolean) => void;
   onUpdateTabMeta: (patch: Partial<DocumentTab>) => void;
   onOpenNewPdfTab: (title: string, bytes: Uint8Array) => void;
+  onOpenNewWordTab?: (title: string, html: string) => void;
+  onOpenNewExcelTab?: (title: string, sheets: SheetData[]) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -218,6 +240,7 @@ interface PdfPageCardProps {
   forceEditId: string | null;
   pendingStampUrl: string | null;
   pendingStampMeta: StampPlacementMeta | null;
+  snapEnabled: boolean;
   isSearchMatch: boolean;
   ocrLines?: OcrLineResult[];
   formValues: Record<string, string | boolean>;
@@ -225,6 +248,7 @@ interface PdfPageCardProps {
   onReportFormCount: (pageId: string, count: number) => void;
   onReportBaseSize: (pageId: string, w: number, h: number) => void;
   onClickEditSpan: (pageId: string, span: PdfTextSpan) => void;
+  onBeginTransform: () => void;
   onSelect: (id: string | null) => void;
   onAdd: (ann: Annotation) => void;
   onUpdate: (id: string, patch: Partial<Annotation>, recordHistory?: boolean) => void;
@@ -248,6 +272,7 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
     forceEditId,
     pendingStampUrl,
     pendingStampMeta,
+    snapEnabled,
     isSearchMatch,
     ocrLines,
     formValues,
@@ -255,6 +280,7 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
     onReportFormCount,
     onReportBaseSize,
     onClickEditSpan,
+    onBeginTransform,
     onSelect,
     onAdd,
     onUpdate,
@@ -576,6 +602,9 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
           forceEditId={forceEditId}
           pendingStampUrl={pendingStampUrl}
           pendingStampMeta={pendingStampMeta}
+          snapEnabled={snapEnabled}
+          layoutLines={ocrLines && ocrLines.length > 0 ? [...textSpans, ...ocrLines] : textSpans}
+          onBeginTransform={onBeginTransform}
           onSelect={onSelect}
           onAdd={onAdd}
           onUpdate={onUpdate}
@@ -633,7 +662,19 @@ const PageThumb: React.FC<{
 });
 
 export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
-  ({ tab, onMarkDirty, onUpdateTabMeta, onOpenNewPdfTab, onNotify }, ref) => {
+  (
+    {
+      tab,
+      isFocused = true,
+      onMarkDirty,
+      onUpdateTabMeta,
+      onOpenNewPdfTab,
+      onOpenNewWordTab,
+      onOpenNewExcelTab,
+      onNotify,
+    },
+    ref
+  ) => {
     const [sources, setSources] = useState<Map<string, Uint8Array>>(() => {
       const m = new Map<string, Uint8Array>();
       m.set("main", tab.bytes);
@@ -683,6 +724,10 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [showWatermarkModal, setShowWatermarkModal] = useState(false);
     const [showSplitModal, setShowSplitModal] = useState(false);
     const [splitBusy, setSplitBusy] = useState(false);
+    const [showExportImagesModal, setShowExportImagesModal] = useState(false);
+    const [exportImagesBusy, setExportImagesBusy] = useState(false);
+    const [exportImagesProgress, setExportImagesProgress] = useState("");
+    const [convertingOffice, setConvertingOffice] = useState(false);
     const [showDigitalSignModal, setShowDigitalSignModal] = useState(false);
     const [digitalSignBusy, setDigitalSignBusy] = useState(false);
     const [sigVerify, setSigVerify] = useState<SignatureVerifyResult | null>(null);
@@ -692,6 +737,17 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [pageNumbers, setPageNumbers] = useState<PageNumberConfig>(DEFAULT_PAGE_NUMBERS);
     const [pendingStampUrl, setPendingStampUrl] = useState<string | null>(null);
     const [pendingStampMeta, setPendingStampMeta] = useState<StampPlacementMeta | null>(null);
+    const [snapEnabled, setSnapEnabled] = useState<boolean>(() => loadSnapEnabled());
+    const clipboardAnnRef = useRef<Annotation | null>(null);
+
+    const toggleSnap = () => {
+      setSnapEnabled((prev) => {
+        const next = !prev;
+        saveSnapEnabled(next);
+        onNotify(next ? "Smart Layout Snap ON (hold Alt to bypass)" : "Smart Layout Snap OFF");
+        return next;
+      });
+    };
 
     // Password-protected PDF unlock state
     const [passwordRequired, setPasswordRequired] = useState(false);
@@ -835,28 +891,24 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     }, [pages, annotations, onMarkDirty]);
 
     const handleUndo = useCallback(() => {
-      setUndoStack((prev) => {
-        if (prev.length === 0) return prev;
-        const last = prev[prev.length - 1];
-        setRedoStack((r) => [...r, { pages, annotations }]);
-        setPages(last.pages);
-        setAnnotations(last.annotations);
-        setSelectedId(null);
-        return prev.slice(0, -1);
-      });
-    }, [pages, annotations]);
+      if (undoStack.length === 0) return;
+      const last = undoStack[undoStack.length - 1];
+      setUndoStack((prev) => prev.slice(0, -1));
+      setRedoStack((r) => [...r, { pages, annotations }]);
+      setPages(last.pages);
+      setAnnotations(last.annotations);
+      setSelectedId(null);
+    }, [undoStack, pages, annotations]);
 
     const handleRedo = useCallback(() => {
-      setRedoStack((prev) => {
-        if (prev.length === 0) return prev;
-        const next = prev[prev.length - 1];
-        setUndoStack((u) => [...u, { pages, annotations }]);
-        setPages(next.pages);
-        setAnnotations(next.annotations);
-        setSelectedId(null);
-        return prev.slice(0, -1);
-      });
-    }, [pages, annotations]);
+      if (redoStack.length === 0) return;
+      const next = redoStack[redoStack.length - 1];
+      setRedoStack((prev) => prev.slice(0, -1));
+      setUndoStack((u) => [...u, { pages, annotations }]);
+      setPages(next.pages);
+      setAnnotations(next.annotations);
+      setSelectedId(null);
+    }, [redoStack, pages, annotations]);
 
     const handleAddAnnotation = useCallback(
       (ann: Annotation) => {
@@ -1211,21 +1263,223 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       }
     };
 
-    // Keyboard shortcuts within PDF Editor
+    const runOcrFallbackForSpec = useCallback(
+      async (spec: PageSpec): Promise<OcrLineResult[]> => {
+        try {
+          const canvas = await renderPageForOcr(spec);
+          const pngBytes = await canvasToPngBytes(canvas);
+          const res = await runOcrOnPngBytes(pngBytes);
+          return res.lines;
+        } catch {
+          return [];
+        }
+      },
+      [renderPageForOcr]
+    );
+
+    const handleConvertToWord = async () => {
+      if (convertingOffice || pages.length === 0 || !onOpenNewWordTab) return;
+      setConvertingOffice(true);
+      onNotify("Extracting text & layout to Word (using OCR on scanned pages)...");
+      try {
+        const pagesSpans = [];
+        for (const spec of pages) {
+          const spans = await extractSpansFromPdfPage({
+            spec,
+            pdfProxy: proxies.get(spec.sourceId) || null,
+            ocrLines: ocrLayersByPage[spec.id],
+            runOcrFallback: runOcrFallbackForSpec,
+          });
+          pagesSpans.push(spans);
+        }
+        const html = spansByPageToWordHtml(pagesSpans);
+        const base = tab.title.replace(/\.pdf$/i, "");
+        onOpenNewWordTab(`${base}.docx`, html);
+        onNotify(`Converted ${pages.length}-page PDF to editable Word document!`);
+      } catch (err) {
+        onNotify(`PDF to Word conversion failed: ${String(err)}`);
+      } finally {
+        setConvertingOffice(false);
+      }
+    };
+
+    const handleConvertToExcel = async () => {
+      if (convertingOffice || pages.length === 0 || !onOpenNewExcelTab) return;
+      setConvertingOffice(true);
+      onNotify("Extracting tables & columns to Excel (using OCR on scanned pages)...");
+      try {
+        const pagesSpans = [];
+        for (const spec of pages) {
+          const spans = await extractSpansFromPdfPage({
+            spec,
+            pdfProxy: proxies.get(spec.sourceId) || null,
+            ocrLines: ocrLayersByPage[spec.id],
+            runOcrFallback: runOcrFallbackForSpec,
+          });
+          pagesSpans.push(spans);
+        }
+        const sheets = spansByPageToExcelSheets(pagesSpans);
+        const base = tab.title.replace(/\.pdf$/i, "");
+        onOpenNewExcelTab(`${base}.xlsx`, sheets);
+        onNotify(`Extracted ${sheets.length} page(s) to editable Excel workbook!`);
+      } catch (err) {
+        onNotify(`PDF to Excel conversion failed: ${String(err)}`);
+      } finally {
+        setConvertingOffice(false);
+      }
+    };
+
+    const handleExportImages = async (opts: {
+      format: "png" | "jpg";
+      dpi: number;
+      scope: "all" | "current" | "selected" | "custom";
+      customRange: string;
+    }) => {
+      if (exportImagesBusy || pages.length === 0) return;
+      const outDir = await pickFolder();
+      if (!outDir) return;
+
+      let targetIndices: number[] = [];
+      if (opts.scope === "all") {
+        targetIndices = pages.map((_, i) => i);
+      } else if (opts.scope === "current") {
+        targetIndices = [activeIdx];
+      } else if (opts.scope === "selected") {
+        targetIndices = pages
+          .map((p, i) => (selectedPageIds.has(p.id) ? i : -1))
+          .filter((i) => i >= 0);
+      } else {
+        const parsed = parsePageRanges(opts.customRange, pages.length);
+        const uniq = new Set<number>();
+        parsed.forEach((r) => r.indices.forEach((idx) => uniq.add(idx)));
+        targetIndices = Array.from(uniq).sort((a, b) => a - b);
+      }
+      if (targetIndices.length === 0) {
+        onNotify("No valid pages selected to export.");
+        return;
+      }
+
+      setExportImagesBusy(true);
+      try {
+        setExportImagesProgress("Preparing edited pages...");
+        const editedBytes = await buildEditedPdfBytes(
+          sources,
+          pages,
+          annotations,
+          formValues,
+          true,
+          ocrLayersByPage,
+          watermark,
+          pageNumbers
+        );
+        const tempProxy = await pdfjsLib.getDocument({ data: editedBytes.slice() }).promise;
+        const renderScale = opts.dpi / 72;
+        const base = tab.title.replace(/\.pdf$/i, "");
+        const sep = outDir.endsWith("\\") || outDir.endsWith("/") ? "" : "\\";
+        const mime = opts.format === "jpg" ? "image/jpeg" : "image/png";
+
+        for (let k = 0; k < targetIndices.length; k++) {
+          const idx = targetIndices[k];
+          setExportImagesProgress(
+            `Exporting page ${idx + 1} (${k + 1} / ${targetIndices.length}) at ${opts.dpi} DPI...`
+          );
+          const page = await tempProxy.getPage(idx + 1);
+          const vp = page.getViewport({ scale: renderScale });
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(vp.width);
+          canvas.height = Math.round(vp.height);
+          const ctx = canvas.getContext("2d")!;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+          const blob = await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob(resolve, mime, opts.format === "jpg" ? 0.92 : undefined)
+          );
+          if (!blob) continue;
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const numStr = String(idx + 1).padStart(2, "0");
+          await writeFileBytes(`${outDir}${sep}${base}_page_${numStr}.${opts.format}`, bytes);
+        }
+
+        await tempProxy.destroy();
+        setShowExportImagesModal(false);
+        onNotify(
+          `Exported ${targetIndices.length} page(s) as ${opts.format.toUpperCase()} to ${outDir}`
+        );
+      } catch (err) {
+        onNotify(`Image export failed: ${String(err)}`);
+      } finally {
+        setExportImagesBusy(false);
+        setExportImagesProgress("");
+      }
+    };
+
+    // Keyboard shortcuts within PDF Editor (only when this tab is focused)
     useEffect(() => {
+      if (!isFocused) return;
       const onKey = (e: KeyboardEvent) => {
         const tag = (e.target as HTMLElement)?.tagName;
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        const ctrl = e.ctrlKey || e.metaKey;
+        const k = e.key.toLowerCase();
+
+        if (ctrl && k === "z") {
           e.preventDefault();
           if (e.shiftKey) handleRedo();
           else handleUndo();
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        if (ctrl && k === "y") {
           e.preventDefault();
           handleRedo();
+          return;
+        }
+        if (ctrl && (e.key === "=" || e.key === "+")) {
+          e.preventDefault();
+          setScale((s) => Math.min(3.5, Number((s + 0.15).toFixed(2))));
+          return;
+        }
+        if (ctrl && e.key === "-") {
+          e.preventDefault();
+          setScale((s) => Math.max(0.4, Number((s - 0.15).toFixed(2))));
+          return;
+        }
+        if (ctrl && e.key === "0") {
+          e.preventDefault();
+          setScale(1.15);
+          return;
+        }
+        if (ctrl && k === "d" && selectedId) {
+          e.preventDefault();
+          const orig = annotations.find((a) => a.id === selectedId);
+          if (orig) {
+            const cloneId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+            handleAddAnnotation(cloneAnnotationWithOffset(orig, cloneId, 0.025, 0.025));
+            setSelectedId(cloneId);
+          }
+          return;
+        }
+        if (ctrl && k === "c" && selectedId) {
+          const textSel = window.getSelection()?.toString();
+          if (!textSel) {
+            const orig = annotations.find((a) => a.id === selectedId);
+            if (orig) {
+              e.preventDefault();
+              clipboardAnnRef.current = orig;
+              onNotify("Copied annotation (Ctrl+V to paste)");
+            }
+          }
+          return;
+        }
+        if (ctrl && k === "v" && clipboardAnnRef.current) {
+          const orig = clipboardAnnRef.current;
+          const targetPageId = activePageId || pages[0]?.id || orig.pageId;
+          e.preventDefault();
+          const cloneId = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+          handleAddAnnotation(cloneAnnotationWithOffset(orig, cloneId, 0.02, 0.02, targetPageId));
+          setSelectedId(cloneId);
           return;
         }
         if (e.key === "Delete" || e.key === "Backspace") {
@@ -1235,8 +1489,29 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           }
           return;
         }
-        if (e.ctrlKey || e.metaKey || e.altKey) return;
-        const k = e.key.toLowerCase();
+        if (
+          selectedId &&
+          !ctrl &&
+          ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)
+        ) {
+          const targetAnn = annotations.find((a) => a.id === selectedId);
+          if (targetAnn && isBoxAnnotation(targetAnn)) {
+            e.preventDefault();
+            const step = e.shiftKey ? 0.015 : 0.0025;
+            const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+            const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+            handleUpdateAnnotation(
+              selectedId,
+              {
+                x: Math.max(-0.05, Math.min(0.98, targetAnn.x + dx)),
+                y: Math.max(-0.05, Math.min(0.98, targetAnn.y + dy)),
+              } as Partial<Annotation>,
+              true
+            );
+          }
+          return;
+        }
+        if (ctrl || e.altKey) return;
         if (k === "v") setTool("select");
         else if (k === "h") setTool("hand");
         else if (k === "p") setTool("pen");
@@ -1254,7 +1529,19 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       };
       window.addEventListener("keydown", onKey);
       return () => window.removeEventListener("keydown", onKey);
-    }, [selectedId, handleUndo, handleRedo, handleDeleteAnnotation]);
+    }, [
+      isFocused,
+      selectedId,
+      annotations,
+      activePageId,
+      pages,
+      handleUndo,
+      handleRedo,
+      handleDeleteAnnotation,
+      handleAddAnnotation,
+      handleUpdateAnnotation,
+      onNotify,
+    ]);
 
     // Search text across all PDF pages (including OCR layers & added text boxes!)
     const runSearch = useCallback(
@@ -1521,6 +1808,36 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       ]
     );
 
+    const getSessionDraft = useCallback(async (): Promise<SessionDraftPayload | null> => {
+      try {
+        if (passwordRequired) return { bytes: tab.bytes };
+        const bytes = await buildEditedPdfBytes(
+          sources,
+          pages,
+          annotations,
+          formValues,
+          flattenFormsOnSave,
+          ocrLayersByPage,
+          watermark,
+          pageNumbers
+        );
+        return { bytes };
+      } catch {
+        return { bytes: tab.bytes };
+      }
+    }, [
+      passwordRequired,
+      tab.bytes,
+      sources,
+      pages,
+      annotations,
+      formValues,
+      flattenFormsOnSave,
+      ocrLayersByPage,
+      watermark,
+      pageNumbers,
+    ]);
+
     useImperativeHandle(
       ref,
       () => ({
@@ -1529,8 +1846,9 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         print: () => window.print(),
         toggleSearch: () => setShowSearch((s) => !s),
         toggleSidebar: () => setShowSidebar((s) => !s),
+        getSessionDraft,
       }),
-      [saveDocument]
+      [saveDocument, getSessionDraft]
     );
 
     const scrollToPage = (pageId: string) => {
@@ -1618,6 +1936,18 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             >
               <Stamp size={14} />
             </button>
+            <button
+              className={`icon-btn ${snapEnabled ? "active" : ""}`}
+              onClick={toggleSnap}
+              title={
+                snapEnabled
+                  ? "Smart Layout Snap is ON — snaps stamps & text to text lines, margins & other marks (click to turn OFF, or hold Alt)"
+                  : "Smart Layout Snap is OFF — click to snap stamps & text to page layout lines"
+              }
+              style={{ fontSize: 11.5 }}
+            >
+              <Magnet size={14} /> Snap
+            </button>
             <div className="divider-v" />
             <button
               className="icon-btn"
@@ -1675,6 +2005,40 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
               </button>
               {showToolsMenu && (
                 <div className="tools-dropdown" onMouseLeave={() => setShowToolsMenu(false)}>
+                  {onOpenNewWordTab && (
+                    <button
+                      className="tools-dropdown-item"
+                      disabled={convertingOffice}
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        handleConvertToWord();
+                      }}
+                    >
+                      <FileText size={14} color="#2563eb" /> Convert PDF → Word (.docx)
+                    </button>
+                  )}
+                  {onOpenNewExcelTab && (
+                    <button
+                      className="tools-dropdown-item"
+                      disabled={convertingOffice}
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        handleConvertToExcel();
+                      }}
+                    >
+                      <FileSpreadsheet size={14} color="#16a34a" /> Convert PDF → Excel (.xlsx)
+                    </button>
+                  )}
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      setShowExportImagesModal(true);
+                    }}
+                  >
+                    <ImageIcon size={14} color="#8b5cf6" /> Export Pages → PNG / JPG...
+                  </button>
+                  <div style={{ height: 1, background: "var(--border)", margin: "4px 6px" }} />
                   <button
                     className="tools-dropdown-item"
                     onClick={() => {
@@ -2087,6 +2451,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                           forceEditId={forceEditId}
                           pendingStampUrl={pendingStampUrl}
                           pendingStampMeta={pendingStampMeta}
+                          snapEnabled={snapEnabled}
                           isSearchMatch={searchMatches.includes(spec.id)}
                           ocrLines={ocrLayersByPage[spec.id]}
                           formValues={formValues}
@@ -2094,6 +2459,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                           onReportFormCount={handleReportFormCount}
                           onReportBaseSize={handleReportBaseSize}
                           onClickEditSpan={handleClickEditSpan}
+                          onBeginTransform={pushHistory}
                           onSelect={setSelectedId}
                           onAdd={handleAddAnnotation}
                           onUpdate={handleUpdateAnnotation}
@@ -2123,6 +2489,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                     forceEditId={forceEditId}
                     pendingStampUrl={pendingStampUrl}
                     pendingStampMeta={pendingStampMeta}
+                    snapEnabled={snapEnabled}
                     isSearchMatch={searchMatches.includes(spec.id)}
                     ocrLines={ocrLayersByPage[spec.id]}
                     formValues={formValues}
@@ -2130,6 +2497,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                     onReportFormCount={handleReportFormCount}
                     onReportBaseSize={handleReportBaseSize}
                     onClickEditSpan={handleClickEditSpan}
+                    onBeginTransform={pushHistory}
                     onSelect={setSelectedId}
                     onAdd={handleAddAnnotation}
                     onUpdate={handleUpdateAnnotation}
@@ -2231,6 +2599,18 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             busy={splitBusy}
             onClose={() => setShowSplitModal(false)}
             onSplit={handleSplitPdf}
+          />
+        )}
+
+        {showExportImagesModal && (
+          <ExportImagesModal
+            totalPages={pages.length}
+            currentPageIndex={activeIdx}
+            selectedCount={selectedPageIds.size}
+            busy={exportImagesBusy}
+            progressText={exportImagesProgress}
+            onClose={() => setShowExportImagesModal(false)}
+            onExport={handleExportImages}
           />
         )}
 

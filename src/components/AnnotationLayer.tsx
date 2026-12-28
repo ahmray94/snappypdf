@@ -11,6 +11,7 @@ import {
   ToolType,
 } from "../types/document";
 import { getHighContrastCursor } from "../utils/cursors";
+import { LayoutBox, SnapGuideLine, computeLayoutSnap } from "../utils/snapGuides";
 
 interface AnnotationLayerProps {
   pageId: string;
@@ -24,6 +25,9 @@ interface AnnotationLayerProps {
   forceEditId?: string | null;
   pendingStampUrl: string | null;
   pendingStampMeta?: StampPlacementMeta | null;
+  snapEnabled?: boolean;
+  layoutLines?: LayoutBox[];
+  onBeginTransform?: () => void;
   onSelect: (id: string | null) => void;
   onAdd: (ann: Annotation) => void;
   onUpdate: (id: string, patch: Partial<Annotation>, recordHistory?: boolean) => void;
@@ -77,6 +81,9 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   forceEditId,
   pendingStampUrl,
   pendingStampMeta,
+  snapEnabled = true,
+  layoutLines,
+  onBeginTransform,
   onSelect,
   onAdd,
   onUpdate,
@@ -86,6 +93,15 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   const layerRef = useRef<HTMLDivElement>(null);
   const measureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [draftPoints, setDraftPoints] = useState<Point[] | null>(null);
+  const [activeGuides, setActiveGuides] = useState<SnapGuideLine[]>([]);
+  const [hoverPreview, setHoverPreview] = useState<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    kind: "text" | "stamp";
+    dataUrl?: string;
+  } | null>(null);
 
   const measureTextBoxDimensions = (
     text: string,
@@ -157,7 +173,34 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     origY: number;
     origW: number;
     origH: number;
+    hasMoved: boolean;
   } | null>(null);
+
+  const getStampPlacementSize = (): { w: number; h: number; keepActive: boolean; url: string | null } => {
+    const activeUrl =
+      tool === "imageStamp" ? pendingStampMeta?.dataUrl || pendingStampUrl : pendingStampUrl;
+    if (!activeUrl) return { w: 0.26, h: 0.14, keepActive: false, url: null };
+    if (tool === "imageStamp" && pendingStampMeta) {
+      const w = Math.max(0.025, Math.min(0.85, pendingStampMeta.widthFraction));
+      const pxW = w * width;
+      const pxH = pxW / Math.max(0.2, pendingStampMeta.aspectRatio);
+      const h = Math.max(0.02, Math.min(0.85, pxH / Math.max(1, height)));
+      return { w, h, keepActive: Boolean(pendingStampMeta.keepToolActive), url: activeUrl };
+    }
+    return {
+      w: tool === "signature" ? 0.26 : 0.28,
+      h: tool === "signature" ? 0.09 : 0.2,
+      keepActive: false,
+      url: activeUrl,
+    };
+  };
+
+  useEffect(() => {
+    if (tool !== "text" && tool !== "imageStamp" && tool !== "signature") {
+      setHoverPreview(null);
+      setActiveGuides([]);
+    }
+  }, [tool]);
 
   const getNormPoint = (e: React.PointerEvent): Point => {
     const rect = layerRef.current!.getBoundingClientRect();
@@ -218,8 +261,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         }
       }
       const id = uid();
-      const startX = Math.min(pt.x, 0.9);
-      const startY = Math.min(pt.y, 0.94);
+      let startX = Math.min(pt.x, 0.9);
+      let startY = Math.min(pt.y, 0.94);
       const initialDims = measureTextBoxDimensions(
         "",
         style.fontSize,
@@ -228,6 +271,14 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         style.italic,
         startX
       );
+      if (snapEnabled && !e.altKey) {
+        const snapped = computeLayoutSnap(
+          { x: startX, y: startY, width: initialDims.width, height: initialDims.height },
+          { pageWidthPx: width, pageHeightPx: height, annotations, layoutLines }
+        );
+        startX = Math.max(0, Math.min(0.92, snapped.x));
+        startY = Math.max(0, Math.min(0.95, snapped.y));
+      }
       const newText: TextAnnotation = {
         id,
         pageId,
@@ -246,41 +297,45 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         opacity: 1,
       };
       justCreatedAtRef.current = Date.now();
+      setHoverPreview(null);
+      setActiveGuides([]);
       onAdd(newText);
       onSelect(id);
       setEditingTextId(id);
       return;
     }
 
-    const activeStampUrl =
-      tool === "imageStamp" ? pendingStampMeta?.dataUrl || pendingStampUrl : pendingStampUrl;
-    if ((tool === "signature" || tool === "imageStamp") && activeStampUrl) {
+    const stampInfo = getStampPlacementSize();
+    if ((tool === "signature" || tool === "imageStamp") && stampInfo.url) {
       const id = uid();
-      let w = tool === "signature" ? 0.26 : 0.28;
-      let h = tool === "signature" ? 0.09 : 0.2;
-      let keepActive = false;
+      const { w, h, keepActive, url } = stampInfo;
+      let placeX = Math.max(0, Math.min(1 - w, pt.x - w / 2));
+      let placeY = Math.max(0, Math.min(1 - h, pt.y - h / 2));
 
-      if (tool === "imageStamp" && pendingStampMeta) {
-        w = Math.max(0.025, Math.min(0.85, pendingStampMeta.widthFraction));
-        const pxW = w * width;
-        const pxH = pxW / Math.max(0.2, pendingStampMeta.aspectRatio);
-        h = Math.max(0.02, Math.min(0.85, pxH / Math.max(1, height)));
-        keepActive = Boolean(pendingStampMeta.keepToolActive);
+      if (snapEnabled && !e.altKey) {
+        const snapped = computeLayoutSnap(
+          { x: placeX, y: placeY, width: w, height: h },
+          { pageWidthPx: width, pageHeightPx: height, annotations, layoutLines }
+        );
+        placeX = Math.max(0, Math.min(1 - w, snapped.x));
+        placeY = Math.max(0, Math.min(1 - h, snapped.y));
       }
 
       onAdd({
         id,
         pageId,
         kind: tool,
-        x: Math.max(0, Math.min(1 - w, pt.x - w / 2)),
-        y: Math.max(0, Math.min(1 - h, pt.y - h / 2)),
+        x: placeX,
+        y: placeY,
         width: w,
         height: h,
-        dataUrl: activeStampUrl,
+        dataUrl: url,
         opacity: 1,
       });
       onSelect(id);
       if (!keepActive) {
+        setHoverPreview(null);
+        setActiveGuides([]);
         onSwitchTool?.("select");
       }
       return;
@@ -293,21 +348,45 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       const dx = (e.clientX - dragging.startMouseX) / rect.width;
       const dy = (e.clientY - dragging.startMouseY) / rect.height;
 
+      if (!dragging.hasMoved && (Math.abs(e.clientX - dragging.startMouseX) > 2 || Math.abs(e.clientY - dragging.startMouseY) > 2)) {
+        onBeginTransform?.();
+        setDragging((prev) => (prev ? { ...prev, hasMoved: true } : null));
+      }
+
       if (dragging.mode === "move") {
+        let nextX = Math.max(-0.1, Math.min(0.98, dragging.origX + dx));
+        let nextY = Math.max(-0.1, Math.min(0.98, dragging.origY + dy));
+
+        if (snapEnabled && !e.altKey) {
+          const snapped = computeLayoutSnap(
+            { x: nextX, y: nextY, width: Math.abs(dragging.origW), height: Math.abs(dragging.origH) },
+            {
+              pageWidthPx: width,
+              pageHeightPx: height,
+              annotations,
+              excludeId: dragging.id,
+              layoutLines,
+            }
+          );
+          nextX = snapped.x;
+          nextY = snapped.y;
+          setActiveGuides(snapped.guides);
+        } else {
+          setActiveGuides([]);
+        }
+
         onUpdate(
           dragging.id,
-          {
-            x: Math.max(-0.1, Math.min(0.98, dragging.origX + dx)),
-            y: Math.max(-0.1, Math.min(0.98, dragging.origY + dy)),
-          } as Partial<Annotation>,
+          { x: nextX, y: nextY } as Partial<Annotation>,
           false
         );
       } else {
+        setActiveGuides([]);
         onUpdate(
           dragging.id,
           {
-            width: Math.max(0.03, dragging.origW + dx),
-            height: Math.max(0.025, dragging.origH + dy),
+            width: Math.max(0.025, dragging.origW + dx),
+            height: Math.max(0.02, dragging.origH + dy),
           } as Partial<Annotation>,
           false
         );
@@ -327,6 +406,51 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     if (draftShape) {
       const pt = getNormPoint(e);
       setDraftShape((prev) => (prev ? { ...prev, currX: pt.x, currY: pt.y } : null));
+      return;
+    }
+
+    // Live placement preview + smart snap guides when hovering with Stamp / Signature / Text tool
+    if ((tool === "imageStamp" || tool === "signature") && !editingTextId) {
+      const stampInfo = getStampPlacementSize();
+      if (stampInfo.url) {
+        const pt = getNormPoint(e);
+        let px = Math.max(0, Math.min(1 - stampInfo.w, pt.x - stampInfo.w / 2));
+        let py = Math.max(0, Math.min(1 - stampInfo.h, pt.y - stampInfo.h / 2));
+        if (snapEnabled && !e.altKey) {
+          const snapped = computeLayoutSnap(
+            { x: px, y: py, width: stampInfo.w, height: stampInfo.h },
+            { pageWidthPx: width, pageHeightPx: height, annotations, layoutLines }
+          );
+          px = Math.max(0, Math.min(1 - stampInfo.w, snapped.x));
+          py = Math.max(0, Math.min(1 - stampInfo.h, snapped.y));
+          setActiveGuides(snapped.guides);
+        } else {
+          setActiveGuides([]);
+        }
+        setHoverPreview({ x: px, y: py, w: stampInfo.w, h: stampInfo.h, kind: "stamp", dataUrl: stampInfo.url });
+      }
+    } else if (tool === "text" && !editingTextId) {
+      const pt = getNormPoint(e);
+      const startX = Math.min(pt.x, 0.9);
+      const startY = Math.min(pt.y, 0.94);
+      const dims = measureTextBoxDimensions("", style.fontSize, style.fontFamily, style.bold, style.italic, startX);
+      let px = startX;
+      let py = startY;
+      if (snapEnabled && !e.altKey) {
+        const snapped = computeLayoutSnap(
+          { x: px, y: py, width: dims.width, height: dims.height },
+          { pageWidthPx: width, pageHeightPx: height, annotations, layoutLines }
+        );
+        px = Math.max(0, Math.min(0.92, snapped.x));
+        py = Math.max(0, Math.min(0.95, snapped.y));
+        setActiveGuides(snapped.guides);
+      } else {
+        setActiveGuides([]);
+      }
+      setHoverPreview({ x: px, y: py, w: dims.width, h: dims.height, kind: "text" });
+    } else if (hoverPreview) {
+      setHoverPreview(null);
+      setActiveGuides([]);
     }
   };
 
@@ -337,6 +461,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
 
     if (dragging) {
       setDragging(null);
+      setActiveGuides([]);
       return;
     }
 
@@ -454,7 +579,11 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerLeave={() => setIsErasingSwipe(false)}
+      onPointerLeave={() => {
+        setIsErasingSwipe(false);
+        setHoverPreview(null);
+        if (!dragging) setActiveGuides([]);
+      }}
     >
       {/* Vector SVG layer: smooth paths & shapes */}
       <svg
@@ -562,6 +691,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       origY: ann.y,
                       origW: ann.width,
                       origH: ann.height,
+                      hasMoved: false,
                     });
                   }
                 }}
@@ -604,6 +734,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       origY: ann.y,
                       origW: ann.width,
                       origH: ann.height,
+                      hasMoved: false,
                     });
                   }
                 }}
@@ -646,6 +777,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       origY: ann.y,
                       origW: ann.width,
                       origH: ann.height,
+                      hasMoved: false,
                     });
                   }
                 }}
@@ -810,7 +942,73 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
             }
             return null;
           })()}
+
+        {/* Crisp Smart Layout Snap Guide Lines */}
+        {activeGuides.map((g, idx) => {
+          const stroke =
+            g.kind === "item" ? "#e11d48" : g.kind === "text" ? "#06b6d4" : "#2563eb";
+          return g.orientation === "v" ? (
+            <line
+              key={`guide-v-${idx}`}
+              x1={g.pos * width}
+              y1={0}
+              x2={g.pos * width}
+              y2={height}
+              stroke={stroke}
+              strokeWidth={1.25}
+              strokeDasharray="5 3"
+              opacity={0.9}
+            />
+          ) : (
+            <line
+              key={`guide-h-${idx}`}
+              x1={0}
+              y1={g.pos * height}
+              x2={width}
+              y2={g.pos * height}
+              stroke={stroke}
+              strokeWidth={1.25}
+              strokeDasharray="5 3"
+              opacity={0.9}
+            />
+          );
+        })}
       </svg>
+
+      {/* Live snapped placement ghost preview for stamps & text boxes */}
+      {hoverPreview && !dragging && (
+        <div
+          style={{
+            position: "absolute",
+            left: hoverPreview.x * width,
+            top: hoverPreview.y * height,
+            width: hoverPreview.w * width,
+            height: hoverPreview.h * height,
+            pointerEvents: "none",
+            zIndex: 25,
+            border:
+              hoverPreview.kind === "text"
+                ? "1.5px dashed #06b6d4"
+                : "1.5px dashed rgba(225, 29, 72, 0.7)",
+            borderRadius: 4,
+            background:
+              hoverPreview.kind === "text" ? "rgba(6, 182, 212, 0.06)" : "transparent",
+          }}
+        >
+          {hoverPreview.dataUrl && (
+            <img
+              src={hoverPreview.dataUrl}
+              alt=""
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "contain",
+                opacity: 0.62,
+              }}
+            />
+          )}
+        </div>
+      )}
 
       {/* Interactive HTML layer: clean text boxes with inline mini-toolbar & stamps */}
       {annotations.map((ann) => {
@@ -862,6 +1060,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     origY: ann.y,
                     origW: ann.width,
                     origH: ann.height,
+                    hasMoved: false,
                   });
                 }
               }}
@@ -1104,6 +1303,13 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                     }
                   }}
                   onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !ann.text) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setEditingTextId(null);
+                      onDelete(ann.id);
+                      return;
+                    }
                     if (e.key === "Escape") {
                       setEditingTextId(null);
                       if (!ann.text.trim()) {
@@ -1165,6 +1371,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       origY: ann.y,
                       origW: ann.width,
                       origH: ann.height,
+                      hasMoved: false,
                     });
                   }}
                   className="ann-resize-handle"
@@ -1206,6 +1413,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   origY: ann.y,
                   origW: ann.width,
                   origH: ann.height,
+                  hasMoved: false,
                 });
               }}
             >
@@ -1229,6 +1437,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                       origY: ann.y,
                       origW: ann.width,
                       origH: ann.height,
+                      hasMoved: false,
                     });
                   }}
                   className="ann-resize-handle"

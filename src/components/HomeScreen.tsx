@@ -6,6 +6,7 @@ import {
   FileText,
   FolderOpen,
   Layers,
+  ScanLine,
   Trash2,
 } from "lucide-react";
 import { RecentFile } from "../types/document";
@@ -19,6 +20,7 @@ interface HomeScreenProps {
   onNewSpreadsheet: () => void;
   onNewTextDoc: () => void;
   onOpenBatch: () => void;
+  onOpenScan: () => void;
   onOpenRecent: (file: RecentFile) => void;
   onClearRecent: () => void;
 }
@@ -32,6 +34,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onNewSpreadsheet,
   onNewTextDoc,
   onOpenBatch,
+  onOpenScan,
   onOpenRecent,
   onClearRecent,
 }) => {
@@ -42,7 +45,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <p>
           All-in-one, clutter-free viewing &amp; editing for <strong>PDF</strong>,{" "}
           <strong>TIFF / Fax</strong>, <strong>Word</strong>, <strong>Excel</strong>,{" "}
-          <strong>Notes / MD / RTF</strong>, and <strong>Images</strong> — with side-by-side split view.
+          <strong>PowerPoint</strong>, <strong>Notes / MD / RTF</strong>, and <strong>Images</strong> — with side-by-side split view.
         </p>
       </div>
 
@@ -65,7 +68,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <FolderOpen size={24} />
         </div>
         <div style={{ fontSize: 15, fontWeight: 600 }}>
-          Drop any PDF, TIFF/Fax, Word, Excel, Text/MD/RTF, or Image here
+          Drop any PDF, TIFF/Fax, Word, Excel, PowerPoint, Text/MD/RTF, or Image here
         </div>
         <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
           or click to browse files &nbsp;•&nbsp; Ctrl+O
@@ -78,6 +81,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <div>
             <div className="quick-card-title">New Blank PDF</div>
             <div className="quick-card-sub">Draw, type &amp; sign</div>
+          </div>
+        </button>
+
+        <button className="quick-card" onClick={onOpenScan}>
+          <ScanLine size={20} color="#7c3aed" />
+          <div>
+            <div className="quick-card-title">Scan to PDF</div>
+            <div className="quick-card-sub">Scanner + auto OCR</div>
           </div>
         </button>
 

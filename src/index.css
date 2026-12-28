@@ -197,6 +197,7 @@ textarea {
 .tab-kind-pill.image { background: rgba(139, 92, 246, 0.14); color: #8b5cf6; }
 .tab-kind-pill.docx { background: rgba(37, 99, 235, 0.14); color: #2563eb; }
 .tab-kind-pill.xlsx { background: rgba(22, 163, 74, 0.14); color: #16a34a; }
+.tab-kind-pill.pptx { background: rgba(217, 119, 6, 0.16); color: #d97706; }
 .tab-kind-pill.text { background: rgba(13, 148, 136, 0.14); color: #0d9488; }
 
 .doc-tab.split-visible {
@@ -362,15 +363,10 @@ textarea {
 
 .quick-actions-grid {
   width: 100%;
-  max-width: 780px;
+  max-width: 720px;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
-}
-@media (max-width: 820px) {
-  .quick-actions-grid {
-    grid-template-columns: repeat(3, 1fr);
-  }
 }
 @media (max-width: 560px) {
   .quick-actions-grid {
@@ -1578,6 +1574,135 @@ textarea {
   padding: 24px;
 }
 
+/* PowerPoint (.pptx) Viewer & Full-Screen Presenter */
+.pptx-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg-app);
+}
+.pptx-slide-frame {
+  box-shadow: var(--shadow-page);
+  border-radius: 4px;
+  overflow: hidden;
+  background: #ffffff;
+  flex-shrink: 0;
+}
+.pptx-notes-drawer {
+  height: 124px;
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+.pptx-notes-header {
+  height: 28px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+.pptx-notes-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.pptx-presenter-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: #09090b;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.pptx-presenter-stage {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.pptx-presenter-notes {
+  width: 100%;
+  max-width: 960px;
+  max-height: 92px;
+  overflow-y: auto;
+  padding: 10px 16px;
+  margin-bottom: 58px;
+  border-radius: 10px;
+  background: rgba(24, 24, 27, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f4f4f5;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+}
+.pptx-presenter-hud {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #f8fafc;
+  backdrop-filter: blur(10px);
+  opacity: 0.35;
+  transition: opacity 0.18s;
+}
+.pptx-presenter-hud:hover {
+  opacity: 1;
+}
+.pptx-hud-btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pptx-hud-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
+}
+.pptx-hud-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.pptx-hud-btn.active {
+  background: var(--accent);
+  color: #fff;
+}
+.pptx-print-deck {
+  display: none;
+}
+
 /* Clean native printing */
 @media print {
   .pdf-text-layer {
@@ -1595,6 +1720,8 @@ textarea {
   .editor-statusbar,
   .split-pane-header,
   .split-resizer,
+  .pptx-notes-drawer,
+  .pptx-presenter-overlay,
   .fax-tools-bar,
   .floating-dock-wrap,
   .pdf-sidebar,
@@ -1631,5 +1758,19 @@ textarea {
   }
   .pdf-page-badge {
     display: none !important;
+  }
+  .pptx-stage {
+    display: none !important;
+  }
+  .pptx-print-deck {
+    display: block !important;
+  }
+  .pptx-print-slide {
+    page-break-after: always;
+    break-after: page;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 8px 0;
   }
 }

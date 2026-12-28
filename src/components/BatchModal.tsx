@@ -32,8 +32,9 @@ import {
 } from "../utils/tiffIO";
 import { docxBytesToHtml } from "../utils/docxIO";
 import { evaluateAndFormatSheetCell, xlsxBytesToSheets } from "../utils/xlsxIO";
-import { plainTextToPdfBytes, sheetsToPdfBytes, wordHtmlToPdfBytes } from "../utils/pdfExport";
+import { plainTextToPdfBytes, pptxSlidesToPdfBytes, sheetsToPdfBytes, wordHtmlToPdfBytes } from "../utils/pdfExport";
 import { decodeTextBytes, markdownToHtml } from "../utils/textIO";
+import { parsePptxBytes } from "../utils/pptxIO";
 
 interface BatchItem {
   id: string;
@@ -89,6 +90,11 @@ async function convertSingleItemToPdfBytes(item: BatchItem): Promise<Uint8Array>
       return await wordHtmlToPdfBytes(markdownToHtml(text), base);
     }
     return await plainTextToPdfBytes(text, base, ext === "json" || ext === "log");
+  }
+
+  if (item.kind === "pptx") {
+    const pres = await parsePptxBytes(bytes);
+    return await pptxSlidesToPdfBytes(pres);
   }
 
   throw new Error(`Unsupported file: ${item.name}`);
@@ -229,7 +235,8 @@ export const BatchModal: React.FC<BatchModalProps> = ({
 
         <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
           Queue any mix of <strong>TIFF / Fax</strong>, <strong>Images</strong>, <strong>Word</strong>,{" "}
-          <strong>Excel</strong>, and <strong>PDF</strong> files—then combine them into one ordered PDF or batch-convert every file to individual PDFs.
+          <strong>Excel</strong>, <strong>PowerPoint</strong>, <strong>Text / MD / RTF</strong>, and{" "}
+          <strong>PDF</strong> files—then combine them into one ordered PDF or batch-convert every file to individual PDFs.
         </div>
 
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>

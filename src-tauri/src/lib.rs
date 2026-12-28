@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::Manager;
 
 const GITHUB_REPO: &str = "ahmray94/snappypdf";
 
@@ -20,6 +22,13 @@ pub struct OcrPageResult {
     pub lines: Vec<OcrLineResult>,
     pub image_width: u32,
     pub image_height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WiaScannerInfo {
+    pub id: String,
+    pub name: String,
+    pub manufacturer: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -93,7 +102,7 @@ fn get_startup_files() -> Vec<String> {
 fn list_supported_files_in_dir(dir: String) -> Result<Vec<String>, String> {
     let supported = [
         "pdf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "gif", "docx", "xlsx", "xls",
-        "csv", "txt", "md", "markdown", "rtf", "json", "log",
+        "csv", "pptx", "txt", "md", "markdown", "rtf", "json", "log",
     ];
     let mut files = Vec::new();
     let entries =
@@ -204,6 +213,363 @@ fn download_and_install_update(
     Ok(())
 }
 
+fn session_root_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("Could not resolve AppData directory: {}", e))?;
+    let dir = base.join("session_v1");
+    fs::create_dir_all(dir.join("blobs"))
+        .map_err(|e| format!("Could not create session directory: {}", e))?;
+    Ok(dir)
+}
+
+fn sanitize_blob_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 80
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Invalid session blob identifier".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+fn save_session_manifest(app: tauri::AppHandle, json: String) -> Result<(), String> {
+    let dir = session_root_dir(&app)?;
+    let tmp = dir.join("manifest.json.tmp");
+    let target = dir.join("manifest.json");
+    fs::write(&tmp, json.as_bytes())
+        .map_err(|e| format!("Failed to write session manifest: {}", e))?;
+    if target.exists() {
+        let _ = fs::remove_file(&target);
+    }
+    fs::rename(&tmp, &target)
+        .or_else(|_| fs::write(&target, json.as_bytes()))
+        .map_err(|e| format!("Failed to commit session manifest: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn load_session_manifest(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let dir = session_root_dir(&app)?;
+    let target = dir.join("manifest.json");
+    if !target.exists() {
+        return Ok(None);
+    }
+    let data = fs::read_to_string(&target)
+        .map_err(|e| format!("Failed to read session manifest: {}", e))?;
+    Ok(Some(data))
+}
+
+#[tauri::command]
+fn save_session_blob(app: tauri::AppHandle, request: Request<'_>) -> Result<(), String> {
+    let id_header = request
+        .headers()
+        .get("x-blob-id")
+        .ok_or_else(|| "Missing x-blob-id header".to_string())?;
+    let raw_id = id_header
+        .to_str()
+        .map_err(|e| format!("Invalid blob id header: {}", e))?;
+    let safe_id = sanitize_blob_id(raw_id)?;
+    let dir = session_root_dir(&app)?;
+    let target = dir.join("blobs").join(format!("{}.bin", safe_id));
+
+    match request.body() {
+        InvokeBody::Raw(bytes) => {
+            fs::write(&target, bytes)
+                .map_err(|e| format!("Failed to write session blob '{}': {}", safe_id, e))?;
+            Ok(())
+        }
+        InvokeBody::Json(_) => Err("Expected raw binary payload".to_string()),
+    }
+}
+
+#[tauri::command]
+fn read_session_blob(app: tauri::AppHandle, blob_id: String) -> Result<Response, String> {
+    let safe_id = sanitize_blob_id(&blob_id)?;
+    let dir = session_root_dir(&app)?;
+    let target = dir.join("blobs").join(format!("{}.bin", safe_id));
+    let data = fs::read(&target)
+        .map_err(|e| format!("Failed to read session blob '{}': {}", safe_id, e))?;
+    Ok(Response::new(data))
+}
+
+#[tauri::command]
+fn prune_session_blobs(app: tauri::AppHandle, keep_ids: Vec<String>) -> Result<(), String> {
+    let dir = session_root_dir(&app)?;
+    let blobs_dir = dir.join("blobs");
+    let keep: HashSet<String> = keep_ids
+        .into_iter()
+        .filter_map(|id| sanitize_blob_id(&id).ok())
+        .collect();
+    if let Ok(entries) = fs::read_dir(&blobs_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    if !keep.contains(stem) {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut i = 0;
+    while i < input.len() {
+        let b0 = input[i];
+        let b1 = if i + 1 < input.len() { input[i + 1] } else { 0 };
+        let b2 = if i + 2 < input.len() { input[i + 2] } else { 0 };
+        out.push(TABLE[(b0 >> 2) as usize] as char);
+        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        if i + 1 < input.len() {
+            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if i + 2 < input.len() {
+            out.push(TABLE[(b2 & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        i += 3;
+    }
+    out
+}
+
+#[cfg(windows)]
+fn run_hidden_powershell(script: &str, envs: &[(&str, &str)]) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ])
+    .creation_flags(CREATE_NO_WINDOW);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Could not launch Windows WIA host: {}", e))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !output.status.success() {
+        return Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            "Windows scanner command failed.".to_string()
+        });
+    }
+    Ok(stdout)
+}
+
+#[tauri::command]
+fn list_wia_scanners() -> Result<Vec<WiaScannerInfo>, String> {
+    #[cfg(not(windows))]
+    {
+        return Err("Direct Windows WIA scanning requires Windows 10/11.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$dm = New-Object -ComObject WIA.DeviceManager
+$list = @()
+foreach ($info in $dm.DeviceInfos) {
+  if ($info.Type -eq 1) {
+    $name = 'Scanner'
+    $mfg = ''
+    try { $name = [string]$info.Properties.Item('Name').Value } catch {}
+    try { $mfg = [string]$info.Properties.Item('Manufacturer').Value } catch {}
+    $list += [PSCustomObject]@{ id = [string]$info.DeviceID; name = $name; manufacturer = $mfg }
+  }
+}
+if ($list.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($list) -Compress }
+"#;
+        let out = run_hidden_powershell(script, &[])?;
+        if out.is_empty() || out == "[]" {
+            return Ok(Vec::new());
+        }
+        let parsed: Vec<WiaScannerInfo> = serde_json::from_str(&out)
+            .map_err(|e| format!("Could not parse scanner list: {}", e))?;
+        Ok(parsed)
+    }
+}
+
+#[tauri::command]
+fn scan_wia_pages(
+    device_id: Option<String>,
+    dpi: u32,
+    color_mode: String,
+    source: String,
+    use_dialog: bool,
+) -> Result<Vec<String>, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = (device_id, dpi, color_mode, source, use_dialog);
+        return Err("Direct Windows WIA scanning requires Windows 10/11.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let clamped_dpi = dpi.clamp(75, 600);
+        let intent = match color_mode.to_lowercase().as_str() {
+            "bw" | "text" => "4",
+            "gray" | "grayscale" => "2",
+            _ => "1",
+        };
+        let src_mode = if source.to_lowercase() == "feeder" {
+            "feeder"
+        } else {
+            "flatbed"
+        };
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let temp_dir = std::env::temp_dir().join(format!("snappypdf_scan_{}", stamp));
+        fs::create_dir_all(&temp_dir)
+            .map_err(|e| format!("Could not create temp scan directory: {}", e))?;
+
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$wiaPng = '{B96B3CAF-0728-11D3-9D7B-0000F81EF32E}'
+$outDir = $env:SNAPPY_WIA_OUTDIR
+$devId = $env:SNAPPY_WIA_DEVICE_ID
+$dpi = [int]$env:SNAPPY_WIA_DPI
+$intent = [int]$env:SNAPPY_WIA_INTENT
+$src = $env:SNAPPY_WIA_SOURCE
+$useDlg = $env:SNAPPY_WIA_DIALOG -eq '1'
+
+function Save-AsPng($img, $path) {
+  try {
+    if ($img.FormatID -ne $wiaPng) {
+      $ip = New-Object -ComObject WIA.ImageProcess
+      $ip.Filters.Add($ip.FilterInfos.Item('Convert').FilterID)
+      $ip.Filters.Item(1).Properties.Item('FormatID').Value = $wiaPng
+      $img = $ip.Apply($img)
+    }
+  } catch {}
+  $img.SaveFile($path)
+}
+
+function Set-PropSafe($props, $id, $val) {
+  try { $props.Item($id).Value = $val } catch {}
+}
+
+if ($useDlg) {
+  $dlg = New-Object -ComObject WIA.CommonDialog
+  $img = $dlg.ShowAcquireImage(1, $intent, 65536, $wiaPng, $false, $true, $false)
+  if ($null -ne $img) {
+    Save-AsPng $img (Join-Path $outDir 'page_001.png')
+  }
+  exit 0
+}
+
+$dm = New-Object -ComObject WIA.DeviceManager
+$targetInfo = $null
+foreach ($info in $dm.DeviceInfos) {
+  if ($info.Type -eq 1) {
+    if ([string]::IsNullOrEmpty($devId) -or $info.DeviceID -eq $devId) {
+      $targetInfo = $info
+      break
+    }
+  }
+}
+if ($null -eq $targetInfo) {
+  throw 'No Windows WIA scanner was found. Make sure your scanner is powered on and connected.'
+}
+
+$dev = $targetInfo.Connect()
+if ($src -eq 'feeder') {
+  Set-PropSafe $dev.Properties 3088 1
+} else {
+  Set-PropSafe $dev.Properties 3088 2
+}
+
+$item = $dev.Items.Item(1)
+Set-PropSafe $item.Properties 6146 $intent
+Set-PropSafe $item.Properties 6147 $dpi
+Set-PropSafe $item.Properties 6148 $dpi
+
+$maxPages = if ($src -eq 'feeder') { 100 } else { 1 }
+for ($i = 1; $i -le $maxPages; $i++) {
+  try {
+    $img = $item.Transfer($wiaPng)
+    if ($null -eq $img) { break }
+    $fileName = ('page_{0:D3}.png' -f $i)
+    Save-AsPng $img (Join-Path $outDir $fileName)
+  } catch {
+    if ($i -gt 1) { break }
+    throw
+  }
+}
+"#;
+
+        let dpi_str = clamped_dpi.to_string();
+        let dev_str = device_id.unwrap_or_default();
+        let dlg_str = if use_dialog { "1" } else { "0" };
+        let out_str = temp_dir.to_string_lossy().to_string();
+
+        let res = run_hidden_powershell(
+            script,
+            &[
+                ("SNAPPY_WIA_OUTDIR", &out_str),
+                ("SNAPPY_WIA_DEVICE_ID", &dev_str),
+                ("SNAPPY_WIA_DPI", &dpi_str),
+                ("SNAPPY_WIA_INTENT", intent),
+                ("SNAPPY_WIA_SOURCE", src_mode),
+                ("SNAPPY_WIA_DIALOG", dlg_str),
+            ],
+        );
+
+        let mut png_paths: Vec<PathBuf> = Vec::new();
+        if let Ok(entries) = fs::read_dir(&temp_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    png_paths.push(p);
+                }
+            }
+        }
+        png_paths.sort();
+
+        let mut data_urls: Vec<String> = Vec::new();
+        for p in &png_paths {
+            if let Ok(bytes) = fs::read(p) {
+                if !bytes.is_empty() {
+                    data_urls.push(format!("data:image/png;base64,{}", encode_base64(&bytes)));
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&temp_dir);
+
+        if let Err(err) = res {
+            if data_urls.is_empty() {
+                return Err(err);
+            }
+        }
+
+        Ok(data_urls)
+    }
+}
+
 pub fn parse_semver(ver: &str) -> (u32, u32, u32) {
     let digits: Vec<u32> = ver
         .trim()
@@ -257,7 +623,7 @@ fn winhttp_get(url: &str) -> Result<Vec<u8>, String> {
         let is_https = comps.nScheme == WINHTTP_INTERNET_SCHEME(2); // INTERNET_SCHEME_HTTPS
         let port = comps.nPort;
 
-        let ua = HSTRING::from("SnappyPDF-Updater/0.6");
+        let ua = HSTRING::from("SnappyPDF-Updater/0.7");
         let h_session = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -544,7 +910,14 @@ pub fn run() {
             list_supported_files_in_dir,
             run_ocr_on_png,
             check_github_update,
-            download_and_install_update
+            download_and_install_update,
+            save_session_manifest,
+            load_session_manifest,
+            save_session_blob,
+            read_session_blob,
+            prune_session_blobs,
+            list_wia_scanners,
+            scan_wia_pages
         ])
         .run(tauri::generate_context!())
         .expect("error while running SnappyPDF");

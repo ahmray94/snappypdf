@@ -2,12 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Columns2,
   FileCode2,
+  FileDiff,
   FileOutput,
   FilePlus2,
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  HelpCircle,
   Layers,
+  LayoutTemplate,
   Maximize2,
   Moon,
   Palette,
@@ -18,6 +21,7 @@ import {
   Search,
   Sparkles,
   Sun,
+  UserCheck,
 } from "lucide-react";
 import { DocumentTab, RecentFile } from "../types/document";
 import {
@@ -58,6 +62,10 @@ interface CommandPaletteModalProps {
   onToggleSplit: () => void;
   onToggleZen: () => void;
   onOpenAppearance: () => void;
+  onOpenHelp: () => void;
+  onOpenCompare: () => void;
+  onOpenTemplates: () => void;
+  onOpenAutoFill: () => void;
   onUpdateAppearance: (next: AppearanceConfig) => void;
   onCheckUpdates: () => void;
   onClose: () => void;
@@ -85,6 +93,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onToggleSplit,
   onToggleZen,
   onOpenAppearance,
+  onOpenHelp,
+  onOpenCompare,
+  onOpenTemplates,
+  onOpenAutoFill,
   onUpdateAppearance,
   onCheckUpdates,
   onClose,
@@ -206,6 +218,39 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         shortcut: "Ctrl+\\",
         icon: <Maximize2 size={15} />,
         run: onToggleZen,
+      },
+      {
+        id: "act-help",
+        group: "Workspace",
+        label: "Open Visual Help & Feature Guide",
+        subtitle: "Step-by-step instructions & keyboard shortcuts",
+        shortcut: "F1",
+        icon: <HelpCircle size={15} color="var(--accent)" />,
+        run: onOpenHelp,
+      },
+      {
+        id: "act-compare",
+        group: "Actions",
+        label: "Visual PDF Compare — Spot the Changes...",
+        subtitle: "Compare two PDFs side-by-side & Red/Blue pixel overlay",
+        icon: <FileDiff size={15} color="#db2777" />,
+        run: onOpenCompare,
+      },
+      {
+        id: "act-templates",
+        group: "Create New",
+        label: "Office Templates (Fax Cover, Invoice, Checklist, Memo...)",
+        subtitle: "Built-in & saved custom office templates",
+        icon: <LayoutTemplate size={15} color="#4f46e5" />,
+        run: onOpenTemplates,
+      },
+      {
+        id: "act-autofill",
+        group: "Actions",
+        label: "Office Auto-Fill Profile & Quick PDF Form Fill...",
+        subtitle: "Store your office details locally to auto-fill forms in 1 click",
+        icon: <UserCheck size={15} color="#16a34a" />,
+        run: onOpenAutoFill,
       },
       {
         id: "act-appearance",

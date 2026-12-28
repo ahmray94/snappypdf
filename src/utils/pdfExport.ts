@@ -291,6 +291,67 @@ async function drawAnnotationsOnPage(
       } catch {
         // Skip invalid image bytes cleanly
       }
+    } else if (ann.kind === "stickyNote") {
+      // Draw crisp colored note pin badge + compact comment callout if text is present
+      const pinSize = 16;
+      const px = Math.max(4, Math.min(width - pinSize - 4, ann.x * width));
+      const pyTop = Math.max(4, Math.min(height - pinSize - 4, ann.y * height));
+      const py = height - pyTop - pinSize;
+      const pinColor = pdfColor(ann.color || "#f59e0b");
+
+      page.drawRectangle({
+        x: px,
+        y: py,
+        width: pinSize,
+        height: pinSize,
+        color: pinColor,
+        borderColor: rgb(1, 1, 1),
+        borderWidth: 1.2,
+        opacity: ann.resolved ? 0.6 : 0.96,
+      });
+
+      const cleanText = sanitizeWinAnsi((ann.text || "").trim());
+      if (cleanText) {
+        const font = await getEmbeddedFont(pdfDoc, fontCache, "Helvetica", false, false);
+        const fontSize = 8.5;
+        const maxBoxW = Math.min(180, width * 0.34);
+        const lines = wrapTextLines(cleanText, font, fontSize, maxBoxW - 12).slice(0, 6);
+        const lineH = fontSize * 1.28;
+        const boxW = Math.max(
+          72,
+          Math.min(
+            maxBoxW,
+            Math.max(...lines.map((l) => font.widthOfTextAtSize(l, fontSize))) + 14
+          )
+        );
+        const boxH = Math.max(20, lines.length * lineH + 10);
+        let bx = px + pinSize + 4;
+        if (bx + boxW > width - 8) bx = Math.max(8, px - boxW - 4);
+        const by = Math.max(8, Math.min(height - boxH - 8, py + pinSize - boxH));
+
+        page.drawRectangle({
+          x: bx,
+          y: by,
+          width: boxW,
+          height: boxH,
+          color: rgb(1, 0.98, 0.88),
+          borderColor: pinColor,
+          borderWidth: 1,
+          opacity: 0.96,
+        });
+
+        let cy = by + boxH - 11;
+        for (const line of lines) {
+          page.drawText(line, {
+            x: bx + 6,
+            y: cy,
+            size: fontSize,
+            font,
+            color: rgb(0.12, 0.14, 0.18),
+          });
+          cy -= lineH;
+        }
+      }
     }
   }
 }

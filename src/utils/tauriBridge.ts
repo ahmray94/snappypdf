@@ -364,3 +364,56 @@ export function clearRecentFiles(): void {
     // ignore
   }
 }
+
+export type ExplorerActionKind = "combine" | "combine-print" | "convert-pdf" | "compress-pdf";
+
+export interface ExplorerActionPayload {
+  action: ExplorerActionKind;
+  files: string[];
+}
+
+export async function getStartupAction(): Promise<ExplorerActionPayload | null> {
+  if (!isTauriEnv()) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const res = await invoke<ExplorerActionPayload | null>("get_startup_action");
+    return res && res.files && res.files.length > 0 ? res : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function subscribeExplorerAction(
+  onAction: (payload: ExplorerActionPayload) => void
+): Promise<() => void> {
+  if (!isTauriEnv()) return () => {};
+  try {
+    const { listen } = await import("@tauri-apps/api/event");
+    const unlisten = await listen<ExplorerActionPayload>("snappypdf-explorer-action", (event) => {
+      if (event.payload && event.payload.files && event.payload.files.length > 0) {
+        onAction(event.payload);
+      }
+    });
+    return unlisten;
+  } catch {
+    return () => {};
+  }
+}
+
+export async function getExplorerMenuInstalled(): Promise<boolean> {
+  if (!isTauriEnv()) return false;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<boolean>("get_explorer_menu_installed");
+  } catch {
+    return false;
+  }
+}
+
+export async function setExplorerMenuInstalled(enabled: boolean): Promise<boolean> {
+  if (!isTauriEnv()) {
+    throw new Error("Windows Explorer right-click menu requires the Windows desktop app.");
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<boolean>("set_explorer_menu_installed", { enabled });
+}

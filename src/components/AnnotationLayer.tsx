@@ -1,17 +1,19 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Bold, Italic, Minus, Plus, Trash2 } from "lucide-react";
+import { Bold, Check, Italic, Minus, Plus, StickyNote, Trash2, X } from "lucide-react";
 import {
   Annotation,
   FontFamily,
   Point,
   ShapeAnnotation,
   StampPlacementMeta,
+  StickyNoteAnnotation,
   TextAnnotation,
   ToolStyle,
   ToolType,
 } from "../types/document";
 import { getHighContrastCursor } from "../utils/cursors";
 import { LayoutBox, SnapGuideLine, computeLayoutSnap } from "../utils/snapGuides";
+import { STICKY_NOTE_COLORS, getStickyNotePalette } from "../utils/stampLibrary";
 
 interface AnnotationLayerProps {
   pageId: string;
@@ -155,11 +157,18 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     currY: number;
   } | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [openNoteId, setOpenNoteId] = useState<string | null>(null);
   const justCreatedAtRef = useRef<number>(0);
 
   useEffect(() => {
-    if (forceEditId && annotations.some((a) => a.id === forceEditId)) {
-      justCreatedAtRef.current = Date.now();
+    if (!forceEditId) return;
+    const match = annotations.find((a) => a.id === forceEditId);
+    if (!match) return;
+    justCreatedAtRef.current = Date.now();
+    if (match.kind === "stickyNote") {
+      setOpenNoteId(forceEditId);
+      setEditingTextId(null);
+    } else if (match.kind === "text") {
       setEditingTextId(forceEditId);
     }
   }, [forceEditId, annotations]);
@@ -219,6 +228,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
     if (tool === "select") {
       onSelect(null);
       setEditingTextId(null);
+      setOpenNoteId(null);
       return;
     }
 
@@ -305,6 +315,45 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       return;
     }
 
+    if (tool === "stickyNote") {
+      e.preventDefault();
+      const id = uid();
+      const pinW = Math.max(0.03, Math.min(0.06, 26 / Math.max(1, width)));
+      const pinH = Math.max(0.024, Math.min(0.055, 26 / Math.max(1, height)));
+      let placeX = Math.max(0.01, Math.min(1 - pinW - 0.01, pt.x - pinW / 2));
+      let placeY = Math.max(0.01, Math.min(1 - pinH - 0.01, pt.y - pinH / 2));
+      if (snapEnabled && !e.altKey) {
+        const snapped = computeLayoutSnap(
+          { x: placeX, y: placeY, width: pinW, height: pinH },
+          { pageWidthPx: width, pageHeightPx: height, annotations, layoutLines }
+        );
+        placeX = Math.max(0.01, Math.min(1 - pinW - 0.01, snapped.x));
+        placeY = Math.max(0.01, Math.min(1 - pinH - 0.01, snapped.y));
+      }
+      const newNote: StickyNoteAnnotation = {
+        id,
+        pageId,
+        kind: "stickyNote",
+        x: placeX,
+        y: placeY,
+        width: pinW,
+        height: pinH,
+        text: "",
+        color: "#f59e0b",
+        resolved: false,
+        createdAt: Date.now(),
+        opacity: 1,
+      };
+      justCreatedAtRef.current = Date.now();
+      setHoverPreview(null);
+      setActiveGuides([]);
+      onAdd(newNote);
+      onSelect(id);
+      setOpenNoteId(id);
+      onSwitchTool?.("select");
+      return;
+    }
+
     const stampInfo = getStampPlacementSize();
     if ((tool === "signature" || tool === "imageStamp") && stampInfo.url) {
       const id = uid();
@@ -330,6 +379,8 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
         width: w,
         height: h,
         dataUrl: url,
+        stampLabel: tool === "imageStamp" ? pendingStampMeta?.label : "Signature",
+        stampCategory: tool === "imageStamp" ? pendingStampMeta?.category : undefined,
         opacity: 1,
       });
       onSelect(id);
@@ -1442,6 +1493,147 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                   }}
                   className="ann-resize-handle"
                 />
+              )}
+            </div>
+          );
+        }
+
+        if (ann.kind === "stickyNote") {
+          const isSel = ann.id === selectedId;
+          const isOpen = ann.id === openNoteId;
+          const pal = getStickyNotePalette(ann.color);
+          const pinX = ann.x * width;
+          const pinY = ann.y * height;
+          const openLeft = ann.x > 0.62;
+          const openUp = ann.y > 0.72;
+          return (
+            <div
+              key={ann.id}
+              style={{
+                position: "absolute",
+                left: pinX,
+                top: pinY,
+                zIndex: isOpen ? 35 : isSel ? 18 : 11,
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              {/* Collapsible Note Pin */}
+              <button
+                type="button"
+                className={`sticky-note-pin ${isSel || isOpen ? "active" : ""} ${ann.resolved ? "resolved" : ""}`}
+                style={{
+                  background: pal.hex,
+                  borderColor: isSel || isOpen ? "#111827" : "#ffffff",
+                  cursor: tool === "eraser" ? cursorStyle : "pointer",
+                }}
+                title={
+                  ann.text.trim()
+                    ? `${ann.resolved ? "[Resolved] " : ""}${ann.text.trim()} (click to open/edit • drag to move)`
+                    : "Sticky Note (click to add comment • drag to move)"
+                }
+                onPointerEnter={() => {
+                  if (tool === "eraser" && isErasingSwipe) onDelete(ann.id);
+                }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  if (tool === "eraser") return onDelete(ann.id);
+                  onSelect(ann.id);
+                  setDragging({
+                    id: ann.id,
+                    mode: "move",
+                    startMouseX: e.clientX,
+                    startMouseY: e.clientY,
+                    origX: ann.x,
+                    origY: ann.y,
+                    origW: ann.width,
+                    origH: ann.height,
+                    hasMoved: false,
+                  });
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (tool === "eraser") return;
+                  if (dragging?.hasMoved) return;
+                  setOpenNoteId((cur) => (cur === ann.id ? null : ann.id));
+                }}
+              >
+                {ann.resolved ? <Check size={13} strokeWidth={3} /> : <StickyNote size={13} />}
+              </button>
+
+              {/* Expanded Collapsible Comment Card */}
+              {isOpen && (
+                <div
+                  className="sticky-note-popover"
+                  style={{
+                    background: pal.bg,
+                    borderColor: pal.border,
+                    left: openLeft ? undefined : 30,
+                    right: openLeft ? 30 : undefined,
+                    top: openUp ? undefined : -4,
+                    bottom: openUp ? -4 : undefined,
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="sticky-note-popover-hdr" style={{ borderBottomColor: `${pal.border}55` }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      {STICKY_NOTE_COLORS.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          className={`sticky-color-dot ${ann.color === c.hex ? "active" : ""}`}
+                          style={{ background: c.hex }}
+                          title={c.label}
+                          onClick={() => onUpdate(ann.id, { color: c.hex }, false)}
+                        />
+                      ))}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                      <button
+                        type="button"
+                        className="sticky-hdr-btn"
+                        title={ann.resolved ? "Reopen note" : "Mark resolved"}
+                        onClick={() => onUpdate(ann.id, { resolved: !ann.resolved }, false)}
+                        style={{ color: ann.resolved ? "#15803d" : "#475569" }}
+                      >
+                        <Check size={13} /> {ann.resolved ? "Resolved" : "Resolve"}
+                      </button>
+                      <button
+                        type="button"
+                        className="sticky-hdr-btn danger"
+                        title="Delete sticky note"
+                        onClick={() => {
+                          setOpenNoteId(null);
+                          onDelete(ann.id);
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        className="sticky-hdr-btn"
+                        title="Collapse note"
+                        onClick={() => setOpenNoteId(null)}
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  <textarea
+                    autoFocus
+                    placeholder="Write a review comment or reminder..."
+                    value={ann.text}
+                    onChange={(e) => onUpdate(ann.id, { text: e.target.value }, false)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setOpenNoteId(null);
+                      }
+                      e.stopPropagation();
+                    }}
+                    className="sticky-note-textarea"
+                  />
+                </div>
               )}
             </div>
           );

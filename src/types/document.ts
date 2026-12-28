@@ -6,6 +6,7 @@ export type ToolType =
   | "pen"
   | "highlighter"
   | "text"
+  | "stickyNote"
   | "whiteout"
   | "redact"
   | "rect"
@@ -62,6 +63,8 @@ export interface ShapeAnnotation extends BaseAnnotation {
   strokeWidth: number;
 }
 
+export type StampCategory = "done" | "unfinished" | "in-progress" | "stamp";
+
 export interface ImageAnnotation extends BaseAnnotation {
   kind: "signature" | "imageStamp";
   x: number; // 0..1
@@ -69,13 +72,28 @@ export interface ImageAnnotation extends BaseAnnotation {
   width: number; // 0..1
   height: number; // 0..1
   dataUrl: string; // PNG/JPG data URL
+  stampLabel?: string;
+  stampCategory?: StampCategory;
+}
+
+export interface StickyNoteAnnotation extends BaseAnnotation {
+  kind: "stickyNote";
+  x: number; // 0..1
+  y: number; // 0..1
+  width: number; // 0..1 (pin footprint)
+  height: number; // 0..1
+  text: string;
+  color: string;
+  resolved?: boolean;
+  createdAt: number;
 }
 
 export type Annotation =
   | PathAnnotation
   | TextAnnotation
   | ShapeAnnotation
-  | ImageAnnotation;
+  | ImageAnnotation
+  | StickyNoteAnnotation;
 
 export interface ToolStyle {
   color: string;
@@ -95,6 +113,7 @@ export interface StampPlacementMeta {
   aspectRatio: number; // width / height
   widthFraction: number; // default width relative to page width
   keepToolActive?: boolean; // keep active for rapid checklist stamping
+  category?: StampCategory;
 }
 
 export interface PageSpec {

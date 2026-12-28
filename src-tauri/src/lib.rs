@@ -2,8 +2,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 const GITHUB_REPO: &str = "ahmray94/snappypdf";
 
@@ -30,6 +32,14 @@ pub struct WiaScannerInfo {
     pub name: String,
     pub manufacturer: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplorerActionPayload {
+    pub action: String,
+    pub files: Vec<String>,
+}
+
+static STARTUP_EXPLORER_ACTION: OnceLock<Mutex<Option<ExplorerActionPayload>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateCheckResult {
@@ -91,11 +101,255 @@ fn write_file_bytes(request: Request<'_>) -> Result<(), String> {
 
 #[tauri::command]
 fn get_startup_files() -> Vec<String> {
+    if parse_cli_explorer_action().is_some() {
+        return Vec::new();
+    }
     std::env::args()
         .skip(1)
         .filter(|arg| !arg.starts_with('-'))
         .filter(|arg| PathBuf::from(arg).is_file())
         .collect()
+}
+
+#[tauri::command]
+fn get_startup_action() -> Option<ExplorerActionPayload> {
+    STARTUP_EXPLORER_ACTION
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|mut guard| guard.take())
+}
+
+fn explorer_queue_root() -> PathBuf {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        PathBuf::from(local)
+            .join("com.snappypdf.app")
+            .join("explorer_queue")
+    } else {
+        std::env::temp_dir().join("snappypdf_explorer_queue")
+    }
+}
+
+fn parse_cli_explorer_action() -> Option<ExplorerActionPayload> {
+    let mut action: Option<&'static str> = None;
+    let mut files: Vec<String> = Vec::new();
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--combine" => action = Some("combine"),
+            "--combine-print" => action = Some("combine-print"),
+            "--convert-pdf" => action = Some("convert-pdf"),
+            "--compress-pdf" => action = Some("compress-pdf"),
+            _ if !arg.starts_with('-') => {
+                if PathBuf::from(&arg).is_file() {
+                    files.push(arg);
+                }
+            }
+            _ => {}
+        }
+    }
+    match action {
+        Some(act) if !files.is_empty() => Some(ExplorerActionPayload {
+            action: act.to_string(),
+            files,
+        }),
+        _ => None,
+    }
+}
+
+fn now_epoch_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn try_acquire_leader_lock(lock_path: &PathBuf) -> bool {
+    if fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(lock_path)
+        .is_ok()
+    {
+        return true;
+    }
+    // Recover cleanly if a previous leader crashed and left a stale lock (> 5s old)
+    if let Ok(meta) = fs::metadata(lock_path) {
+        if let Ok(modified) = meta.modified() {
+            if SystemTime::now()
+                .duration_since(modified)
+                .unwrap_or(Duration::from_secs(0))
+                > Duration::from_secs(5)
+            {
+                let _ = fs::remove_file(lock_path);
+                return fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(lock_path)
+                    .is_ok();
+            }
+        }
+    }
+    false
+}
+
+fn is_gui_instance_alive(queue_root: &PathBuf) -> bool {
+    let hb = queue_root.join("gui_heartbeat.txt");
+    if let Ok(meta) = fs::metadata(&hb) {
+        if let Ok(modified) = meta.modified() {
+            return SystemTime::now()
+                .duration_since(modified)
+                .unwrap_or(Duration::from_secs(999))
+                < Duration::from_secs(3);
+        }
+    }
+    false
+}
+
+/// Coordinates multi-file Windows Explorer right-click invocations (where Explorer spawns
+/// one process per selected file) into a single batched ExplorerActionPayload.
+/// Returns Some(payload) if this process should launch the GUI with that action,
+/// or None if it handed off to another leader or an already-running SnappyPDF window.
+fn aggregate_explorer_invocation(initial: ExplorerActionPayload) -> Option<ExplorerActionPayload> {
+    let root = explorer_queue_root();
+    let items_dir = root.join("items");
+    let handoff_dir = root.join("handoff");
+    let _ = fs::create_dir_all(&items_dir);
+    let _ = fs::create_dir_all(&handoff_dir);
+
+    let pid = std::process::id();
+    let stamp = now_epoch_millis();
+    let item_file = items_dir.join(format!("item_{}_{}.json", pid, stamp));
+    if let Ok(json) = serde_json::to_string(&initial) {
+        let _ = fs::write(&item_file, json);
+    }
+
+    let lock_path = root.join("leader.lock");
+    if !try_acquire_leader_lock(&lock_path) {
+        // Another Explorer-spawned process is already collecting all selected files
+        return None;
+    }
+
+    // Give sibling Explorer-spawned processes time to write their file paths
+    std::thread::sleep(Duration::from_millis(380));
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut all_files: Vec<String> = Vec::new();
+    let mut chosen_action = initial.action.clone();
+
+    if let Ok(entries) = fs::read_dir(&items_dir) {
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            if let Ok(text) = fs::read_to_string(&p) {
+                if let Ok(payload) = serde_json::from_str::<ExplorerActionPayload>(&text) {
+                    if payload.action == "combine-print" {
+                        chosen_action = payload.action;
+                    }
+                    for f in payload.files {
+                        let key = f.to_lowercase();
+                        if seen.insert(key) {
+                            all_files.push(f);
+                        }
+                    }
+                }
+            }
+            let _ = fs::remove_file(&p);
+        }
+    }
+    let _ = fs::remove_file(&lock_path);
+
+    if all_files.is_empty() {
+        all_files = initial.files;
+    }
+
+    let combined = ExplorerActionPayload {
+        action: chosen_action,
+        files: all_files,
+    };
+
+    if is_gui_instance_alive(&root) {
+        let tmp = handoff_dir.join(format!("handoff_{}_{}.tmp", pid, now_epoch_millis()));
+        let final_path = handoff_dir.join(format!("handoff_{}_{}.json", pid, now_epoch_millis()));
+        if let Ok(json) = serde_json::to_string(&combined) {
+            if fs::write(&tmp, json).is_ok() {
+                let _ = fs::rename(&tmp, &final_path);
+                return None;
+            }
+        }
+    }
+
+    Some(combined)
+}
+
+#[cfg(windows)]
+fn run_reg_hidden(args: &[&str]) -> Result<bool, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let output = std::process::Command::new("reg.exe")
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to invoke Windows Registry utility: {}", e))?;
+    Ok(output.status.success())
+}
+
+#[tauri::command]
+fn get_explorer_menu_installed() -> bool {
+    #[cfg(not(windows))]
+    {
+        false
+    }
+    #[cfg(windows)]
+    {
+        run_reg_hidden(&["query", r"HKCU\Software\Classes\*\shell\SnappyPDF"]).unwrap_or(false)
+    }
+}
+
+#[tauri::command]
+fn set_explorer_menu_installed(enabled: bool) -> Result<bool, String> {
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        return Err("Windows Explorer right-click menu requires Windows 10/11.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let base_key = r"HKCU\Software\Classes\*\shell\SnappyPDF";
+        if !enabled {
+            let _ = run_reg_hidden(&["delete", base_key, "/f"]);
+            return Ok(false);
+        }
+
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Could not resolve SnappyPDF executable path: {}", e))?;
+        let exe_str = exe.to_string_lossy().to_string();
+        let icon_val = format!("{},0", exe_str);
+        let applies_to = ".pdf OR .tif OR .tiff OR .png OR .jpg OR .jpeg OR .webp OR .bmp OR .gif OR .docx OR .xlsx OR .xls OR .csv OR .pptx OR .txt OR .md OR .rtf";
+
+        let _ = run_reg_hidden(&["add", base_key, "/v", "MUIVerb", "/t", "REG_SZ", "/d", "SnappyPDF", "/f"])?;
+        let _ = run_reg_hidden(&["add", base_key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f"])?;
+        let _ = run_reg_hidden(&["add", base_key, "/v", "SubCommands", "/t", "REG_SZ", "/d", "", "/f"])?;
+        let _ = run_reg_hidden(&["add", base_key, "/v", "MultiSelectModel", "/t", "REG_SZ", "/d", "Player", "/f"])?;
+        let _ = run_reg_hidden(&["add", base_key, "/v", "AppliesTo", "/t", "REG_SZ", "/d", applies_to, "/f"])?;
+
+        let sub_cmds: [(&str, &str, &str); 4] = [
+            ("01_combine", "Combine into One PDF", "--combine"),
+            ("02_combine_print", "Combine && Print...", "--combine-print"),
+            ("03_convert_pdf", "Convert to PDF", "--convert-pdf"),
+            ("04_compress", "Compress PDF...", "--compress-pdf"),
+        ];
+
+        for (sub, label, flag) in sub_cmds {
+            let key = format!(r"{}\shell\{}", base_key, sub);
+            let cmd_key = format!(r"{}\command", key);
+            let cmd_val = format!("\"{}\" {} \"%1\"", exe_str, flag);
+            let _ = run_reg_hidden(&["add", &key, "/v", "MUIVerb", "/t", "REG_SZ", "/d", label, "/f"])?;
+            let _ = run_reg_hidden(&["add", &key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f"])?;
+            let _ = run_reg_hidden(&["add", &key, "/v", "MultiSelectModel", "/t", "REG_SZ", "/d", "Player", "/f"])?;
+            let _ = run_reg_hidden(&["add", &cmd_key, "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"])?;
+        }
+
+        Ok(true)
+    }
 }
 
 #[tauri::command]
@@ -898,15 +1152,72 @@ fn hex_val(b: u8) -> Option<u8> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Handle multi-file Windows Explorer right-click invocations cleanly in a single window
+    if let Some(initial_action) = parse_cli_explorer_action() {
+        match aggregate_explorer_invocation(initial_action) {
+            Some(batched) => {
+                let _ = STARTUP_EXPLORER_ACTION.set(Mutex::new(Some(batched)));
+            }
+            None => {
+                // Handed off to leader or already-running SnappyPDF window; exit silently
+                return;
+            }
+        }
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                let root = explorer_queue_root();
+                let handoff_dir = root.join("handoff");
+                let hb = root.join("gui_heartbeat.txt");
+                let _ = fs::create_dir_all(&handoff_dir);
+                let mut tick: u32 = 0;
+                loop {
+                    if tick % 4 == 0 {
+                        let _ = fs::write(&hb, std::process::id().to_string());
+                    }
+                    tick = tick.wrapping_add(1);
+
+                    if let Ok(entries) = fs::read_dir(&handoff_dir) {
+                        let mut files: Vec<PathBuf> = entries
+                            .flatten()
+                            .map(|e| e.path())
+                            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+                            .collect();
+                        files.sort();
+                        for p in files {
+                            if let Ok(text) = fs::read_to_string(&p) {
+                                if let Ok(payload) =
+                                    serde_json::from_str::<ExplorerActionPayload>(&text)
+                                {
+                                    let _ = handle.emit("snappypdf-explorer-action", payload);
+                                    if let Some(win) = handle.get_webview_window("main") {
+                                        let _ = win.unminimize();
+                                        let _ = win.set_focus();
+                                    }
+                                }
+                            }
+                            let _ = fs::remove_file(&p);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(350));
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_app_version,
             read_file_bytes,
             write_file_bytes,
             get_startup_files,
+            get_startup_action,
+            get_explorer_menu_installed,
+            set_explorer_menu_installed,
             list_supported_files_in_dir,
             run_ocr_on_png,
             check_github_update,

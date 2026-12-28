@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  HelpCircle,
   Layers,
   Minimize2,
   Moon,
@@ -27,8 +28,12 @@ import { BatchModal } from "./components/BatchModal";
 import { ScanModal } from "./components/ScanModal";
 import { UpdateModal } from "./components/UpdateModal";
 import { ConfirmModal } from "./components/ConfirmModal";
+import { DropMergeModal, PendingDropItem } from "./components/DropMergeModal";
 import { AppearanceModal } from "./components/AppearanceModal";
 import { CommandPaletteModal } from "./components/CommandPaletteModal";
+import { HelpGuideModal } from "./components/HelpGuideModal";
+import { ComparePdfModal } from "./components/ComparePdfModal";
+import { TemplatesAutoFillModal } from "./components/TemplatesAutoFillModal";
 import { EditorHandle, PdfEditor } from "./components/PdfEditor";
 import { TiffFaxEditor } from "./components/TiffFaxEditor";
 import { ImageEditor } from "./components/ImageEditor";
@@ -37,6 +42,21 @@ import { ExcelEditor } from "./components/ExcelEditor";
 import { TextEditor } from "./components/TextEditor";
 import { PowerPointViewer } from "./components/PowerPointViewer";
 import { createBlankPdfBytes } from "./utils/pdfExport";
+import { PDFDocument } from "pdf-lib";
+import {
+  DropInsertPosition,
+  convertFileToPdfBytes,
+  loadDropAutoMerge,
+  loadDropInsertPosition,
+  naturalSortByName,
+  saveDropAutoMerge,
+  saveDropInsertPosition,
+} from "./utils/fileToPdf";
+import {
+  CustomSavedTemplate,
+  bytesToBase64,
+  saveCustomTemplate,
+} from "./utils/templatesAndAutofill";
 import { padColWidths, padSheetRows } from "./utils/xlsxIO";
 import {
   SessionTabRecord,
@@ -53,12 +73,14 @@ import {
   saveAppearance,
 } from "./utils/themeEngine";
 import {
+  ExplorerActionPayload,
   checkGithubUpdate,
   clearRecentFiles,
   detectDocKind,
   downloadAndInstallUpdate,
   forceCloseWindow,
   getFileNameFromPath,
+  getStartupAction,
   getStartupFiles,
   isTauriEnv,
   loadRecentFiles,
@@ -66,6 +88,7 @@ import {
   pickOpenFiles,
   readFileBytes,
   recordRecentFile,
+  subscribeExplorerAction,
   subscribeFileDrop,
   subscribeWindowCloseRequested,
 } from "./utils/tauriBridge";
@@ -86,6 +109,9 @@ export default function App() {
   const [appearance, setAppearance] = useState<AppearanceConfig>(() => loadAppearance());
   const [showAppearanceModal, setShowAppearanceModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showHelpModal, setShowHelpModal] = useState(false);
+  const [showCompareModal, setShowCompareModal] = useState(false);
+  const [templatesModalTab, setTemplatesModalTab] = useState<"templates" | "autofill" | null>(null);
   const [zenMode, setZenMode] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [showBatchModal, setShowBatchModal] = useState(false);
@@ -101,6 +127,19 @@ export default function App() {
   const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null);
   const [pendingAppExit, setPendingAppExit] = useState(false);
   const [savingBeforeClose, setSavingBeforeClose] = useState(false);
+
+  // Drag-and-drop merge into open PDF states
+  const [dropMergeAuto, setDropMergeAuto] = useState<boolean>(() => loadDropAutoMerge());
+  const [dropInsertPos, setDropInsertPos] = useState<DropInsertPosition>(() =>
+    loadDropInsertPosition()
+  );
+  const [pendingDrop, setPendingDrop] = useState<{
+    targetTabId: string;
+    targetTitle: string;
+    items: PendingDropItem[];
+  } | null>(null);
+  const [mergingDrop, setMergingDrop] = useState(false);
+  const [mergeDropProgress, setMergeDropProgress] = useState("");
 
   const editorRefs = useRef<Map<string, EditorHandle | null>>(new Map());
   const tabsRef = useRef<DocumentTab[]>(tabs);
@@ -369,6 +408,363 @@ export default function App() {
   const openPathsRef = useRef(openPaths);
   openPathsRef.current = openPaths;
 
+  const focusedTabId =
+    splitActive && focusedPane === "right" && splitTabId ? splitTabId : activeTabId;
+  const focusedEditor = focusedTabId ? editorRefs.current.get(focusedTabId) : null;
+  const focusedTab = tabs.find((t) => t.id === focusedTabId) || null;
+  const activeTab = tabs.find((t) => t.id === activeTabId) || null;
+
+  const focusedTabRef = useRef<DocumentTab | null>(focusedTab);
+  focusedTabRef.current = focusedTab;
+  const dropMergeAutoRef = useRef(dropMergeAuto);
+  dropMergeAutoRef.current = dropMergeAuto;
+  const dropInsertPosRef = useRef(dropInsertPos);
+  dropInsertPosRef.current = dropInsertPos;
+  const pendingDropRef = useRef(pendingDrop);
+  pendingDropRef.current = pendingDrop;
+  const modalBlockingDropRef = useRef(false);
+  modalBlockingDropRef.current =
+    showBatchModal ||
+    showScanModal ||
+    showAppearanceModal ||
+    showHelpModal ||
+    showCompareModal ||
+    templatesModalTab !== null;
+
+  const updateDropMergeAuto = useCallback(
+    (enabled: boolean, showToast = false) => {
+      setDropMergeAuto(enabled);
+      saveDropAutoMerge(enabled);
+      if (showToast) {
+        notify(
+          enabled
+            ? "Auto-Merge ON: Dropping files onto an open PDF will merge them immediately."
+            : "Auto-Merge OFF: Dropping files onto an open PDF will ask before merging."
+        );
+      }
+    },
+    [notify]
+  );
+
+  const updateDropInsertPos = useCallback((pos: DropInsertPosition) => {
+    setDropInsertPos(pos);
+    saveDropInsertPosition(pos);
+  }, []);
+
+  const mergeDropItemsIntoPdf = useCallback(
+    async (
+      targetTabId: string,
+      targetTitle: string,
+      items: PendingDropItem[],
+      position: DropInsertPosition,
+      printAfter = false
+    ) => {
+      const editor = editorRefs.current.get(targetTabId);
+      if (!editor?.appendFiles) {
+        notify("Could not access the open PDF editor to merge files.");
+        return;
+      }
+      setMergingDrop(true);
+      if (!pendingDropRef.current) {
+        notify(`Merging ${items.length} file(s) into ${targetTitle}...`);
+      }
+      try {
+        const loaded: Array<{ name: string; bytes: Uint8Array }> = [];
+        const readErrors: string[] = [];
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          setMergeDropProgress(`Preparing ${i + 1} / ${items.length}: ${it.name}...`);
+          try {
+            const bytes = it.bytes || (it.path ? await readFileBytes(it.path) : null);
+            if (!bytes) {
+              readErrors.push(it.name);
+              continue;
+            }
+            loaded.push({ name: it.name, bytes });
+          } catch {
+            readErrors.push(it.name);
+          }
+        }
+
+        if (loaded.length === 0) {
+          notify("Could not read any of the dropped files.");
+          setPendingDrop(null);
+          return;
+        }
+
+        setMergeDropProgress(`Merging ${loaded.length} file(s) into ${targetTitle}...`);
+        const res = await editor.appendFiles(loaded, position);
+        const totalFailed = readErrors.length + res.failedFiles.length;
+        setPendingDrop(null);
+
+        if (res.addedPages > 0) {
+          const skipNote = totalFailed > 0 ? ` (${totalFailed} skipped)` : "";
+          if (printAfter) {
+            notify(
+              `Merged ${res.mergedFiles} file(s) (+${res.addedPages} pages) into ${targetTitle}${skipNote} — opening print dialog...`
+            );
+            window.setTimeout(() => {
+              editorRefs.current.get(targetTabId)?.print();
+            }, 650);
+          } else {
+            notify(
+              `Merged ${res.mergedFiles} file(s) (+${res.addedPages} pages) into ${targetTitle}${skipNote} • Ctrl+P to print • Ctrl+Z to undo`
+            );
+          }
+        } else if (totalFailed > 0) {
+          notify(`Could not merge dropped file(s) into ${targetTitle}.`);
+        }
+      } finally {
+        setMergingDrop(false);
+        setMergeDropProgress("");
+      }
+    },
+    [notify]
+  );
+
+  const openDropItemsAsTabs = useCallback(
+    async (items: PendingDropItem[]) => {
+      for (const it of items) {
+        try {
+          if (it.bytes) {
+            openPickedFile(it.name, it.path, it.bytes);
+          } else if (it.path) {
+            const bytes = await readFileBytes(it.path);
+            openPickedFile(it.name, it.path, bytes);
+          }
+        } catch (err) {
+          notify(`Could not open ${it.name}: ${String(err)}`);
+        }
+      }
+    },
+    [openPickedFile, notify]
+  );
+
+  const handleIncomingDrop = useCallback(
+    async (rawItems: PendingDropItem[], skippedUnsupported: number) => {
+      if (rawItems.length === 0) {
+        if (skippedUnsupported > 0) {
+          notify(`Unsupported file type (${skippedUnsupported} file(s) skipped).`);
+        }
+        return;
+      }
+
+      const sorted = naturalSortByName(rawItems);
+
+      // If the drop-merge dialog is already open, append newly dropped files into the same queue!
+      if (pendingDropRef.current) {
+        setPendingDrop((prev) => {
+          if (!prev) return prev;
+          const existingPaths = new Set(prev.items.map((x) => x.path).filter(Boolean));
+          const toAdd = sorted.filter((x) => !x.path || !existingPaths.has(x.path));
+          return { ...prev, items: [...prev.items, ...toAdd] };
+        });
+        if (skippedUnsupported > 0) {
+          notify(`Added ${sorted.length} file(s) to merge list (${skippedUnsupported} unsupported skipped).`);
+        }
+        return;
+      }
+
+      const currentFocused = focusedTabRef.current;
+      if (currentFocused?.kind === "pdf" && !modalBlockingDropRef.current) {
+        if (dropMergeAutoRef.current) {
+          if (skippedUnsupported > 0) {
+            notify(`Merging ${sorted.length} file(s) (${skippedUnsupported} unsupported skipped)...`);
+          }
+          await mergeDropItemsIntoPdf(
+            currentFocused.id,
+            currentFocused.title,
+            sorted,
+            dropInsertPosRef.current,
+            false
+          );
+          return;
+        }
+
+        setPendingDrop({
+          targetTabId: currentFocused.id,
+          targetTitle: currentFocused.title,
+          items: sorted,
+        });
+        if (skippedUnsupported > 0) {
+          notify(`Skipped ${skippedUnsupported} unsupported file(s).`);
+        }
+        return;
+      }
+
+      // Not viewing a PDF tab: open all dropped files as separate tabs as usual
+      await openDropItemsAsTabs(sorted);
+      if (skippedUnsupported > 0) {
+        notify(`Skipped ${skippedUnsupported} unsupported file(s).`);
+      }
+    },
+    [mergeDropItemsIntoPdf, openDropItemsAsTabs, notify]
+  );
+
+  const handleDroppedPaths = useCallback(
+    async (paths: string[]) => {
+      const items: PendingDropItem[] = [];
+      let skipped = 0;
+      for (const p of paths) {
+        const name = getFileNameFromPath(p);
+        const kind = detectDocKind(name);
+        if (!kind) {
+          skipped++;
+          continue;
+        }
+        items.push({
+          id: `drop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name,
+          path: p,
+          kind,
+        });
+      }
+      await handleIncomingDrop(items, skipped);
+    },
+    [handleIncomingDrop]
+  );
+
+  const handleDroppedPathsRef = useRef(handleDroppedPaths);
+  handleDroppedPathsRef.current = handleDroppedPaths;
+
+  const handleExplorerAction = useCallback(
+    async (payload: ExplorerActionPayload) => {
+      const sorted = naturalSortByName(
+        payload.files.map((p) => ({ path: p, name: getFileNameFromPath(p) }))
+      );
+      if (sorted.length === 0) return;
+
+      if (payload.action === "combine" || payload.action === "combine-print") {
+        notify(`Combining ${sorted.length} file(s) from Windows Explorer...`);
+        try {
+          const combined = await PDFDocument.create();
+          let mergedCount = 0;
+          for (const item of sorted) {
+            const kind = detectDocKind(item.name);
+            if (!kind) continue;
+            try {
+              const rawBytes = await readFileBytes(item.path);
+              const pdfBytes = await convertFileToPdfBytes(item.name, kind, rawBytes);
+              const src = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+              const copied = await combined.copyPages(src, src.getPageIndices());
+              copied.forEach((p) => combined.addPage(p));
+              mergedCount++;
+            } catch {
+              // Skip unreadable file cleanly
+            }
+          }
+          if (combined.getPageCount() === 0) {
+            notify("Could not combine any of the selected files into a PDF.");
+            return;
+          }
+          const outBytes = await combined.save();
+          const newId = tabUid();
+          const baseName =
+            sorted.length === 1
+              ? sorted[0].name.replace(/\.[^.]+$/, "") + ".pdf"
+              : `Combined_${mergedCount}_Files.pdf`;
+          placeTabInWorkspace({
+            id: newId,
+            title: baseName,
+            path: null,
+            kind: "pdf",
+            bytes: outBytes,
+            dirty: true,
+          });
+          notify(
+            `Combined ${mergedCount} file(s) (${combined.getPageCount()} pages) into ${baseName}`
+          );
+          if (payload.action === "combine-print") {
+            window.setTimeout(() => {
+              editorRefs.current.get(newId)?.print();
+            }, 550);
+          }
+        } catch (err) {
+          notify(`Combine failed: ${String(err)}`);
+        }
+        return;
+      }
+
+      if (payload.action === "convert-pdf") {
+        let converted = 0;
+        for (const item of sorted) {
+          const kind = detectDocKind(item.name);
+          if (!kind) continue;
+          try {
+            const rawBytes = await readFileBytes(item.path);
+            if (kind === "pdf") {
+              openPickedFile(item.name, item.path, rawBytes);
+              converted++;
+            } else {
+              const pdfBytes = await convertFileToPdfBytes(item.name, kind, rawBytes);
+              const title = item.name.replace(/\.[^.]+$/, "") + ".pdf";
+              placeTabInWorkspace({
+                id: tabUid(),
+                title,
+                path: null,
+                kind: "pdf",
+                bytes: pdfBytes,
+                dirty: true,
+              });
+              converted++;
+            }
+          } catch (err) {
+            notify(`Could not convert ${item.name}: ${String(err)}`);
+          }
+        }
+        if (converted > 0) {
+          notify(
+            `Converted ${converted} file(s) to PDF — press Ctrl+S to save or Ctrl+P to print.`
+          );
+        }
+        return;
+      }
+
+      if (payload.action === "compress-pdf") {
+        let firstPdfId: string | null = null;
+        for (const item of sorted) {
+          const kind = detectDocKind(item.name);
+          if (kind !== "pdf") continue;
+          try {
+            const rawBytes = await readFileBytes(item.path);
+            const existing = tabsRef.current.find((t) => t.path === item.path);
+            if (existing) {
+              setActiveTabId(existing.id);
+              setFocusedPane("left");
+              if (!firstPdfId) firstPdfId = existing.id;
+            } else {
+              const id = tabUid();
+              setRecentFiles(recordRecentFile(item.path, item.name, "pdf"));
+              placeTabInWorkspace({
+                id,
+                title: item.name,
+                path: item.path,
+                kind: "pdf",
+                bytes: rawBytes,
+                dirty: false,
+              });
+              if (!firstPdfId) firstPdfId = id;
+            }
+          } catch (err) {
+            notify(`Could not open ${item.name}: ${String(err)}`);
+          }
+        }
+        if (firstPdfId) {
+          const targetId = firstPdfId;
+          window.setTimeout(() => {
+            editorRefs.current.get(targetId)?.openCompress?.();
+          }, 450);
+        } else {
+          notify("Select a PDF file to compress.");
+        }
+      }
+    },
+    [notify, openPickedFile, placeTabInWorkspace]
+  );
+
+  const handleExplorerActionRef = useRef(handleExplorerAction);
+  handleExplorerActionRef.current = handleExplorerAction;
+
   // Restore previous session & open startup CLI files STRICTLY ONCE on initial app launch
   useEffect(() => {
     if (didBootstrapRef.current) return;
@@ -469,19 +865,37 @@ export default function App() {
         sessionRestoredRef.current = true;
       }
 
-      const startupFiles = await getStartupFiles();
-      if (startupFiles.length > 0) {
-        await openPathsRef.current(startupFiles);
+      const startupAction = await getStartupAction();
+      if (startupAction) {
+        await handleExplorerActionRef.current(startupAction);
+      } else {
+        const startupFiles = await getStartupFiles();
+        if (startupFiles.length > 0) {
+          await openPathsRef.current(startupFiles);
+        }
       }
     };
     bootstrap();
   }, [notify]);
 
+  // Windows Explorer right-click handoff listener (when SnappyPDF is already open)
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    subscribeExplorerAction((payload) => {
+      handleExplorerActionRef.current(payload);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
   // Native Tauri drag-drop listener (subscribed once on mount)
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     subscribeFileDrop(
-      (paths) => openPathsRef.current(paths),
+      (paths) => handleDroppedPathsRef.current(paths),
       (hover) => setIsDragging(hover)
     ).then((fn) => {
       unlisten = fn;
@@ -653,6 +1067,79 @@ export default function App() {
     [placeTabInWorkspace]
   );
 
+  const openGeneratedTextTab = useCallback(
+    (title: string, initialText: string) => {
+      placeTabInWorkspace({
+        id: tabUid(),
+        title,
+        path: null,
+        kind: "text",
+        bytes: new Uint8Array(),
+        dirty: true,
+        initialText,
+      });
+    },
+    [placeTabInWorkspace]
+  );
+
+  const handleSaveCurrentAsTemplate = useCallback(
+    async (name: string): Promise<CustomSavedTemplate[] | null> => {
+      const target = focusedTabRef.current;
+      if (!target) return null;
+      const handle = editorRefs.current.get(target.id);
+      const draft = handle?.getSessionDraft ? await handle.getSessionDraft() : null;
+      try {
+        if (target.kind === "docx") {
+          const updated = saveCustomTemplate({
+            name,
+            kind: "docx",
+            html: draft?.draftHtml ?? target.initialHtml ?? "<p></p>",
+          });
+          notify(`Saved "${name}" to My Saved Templates.`);
+          return updated;
+        }
+        if (target.kind === "xlsx") {
+          const updated = saveCustomTemplate({
+            name,
+            kind: "xlsx",
+            sheets: draft?.draftSheets ?? target.initialSheets ?? [],
+          });
+          notify(`Saved "${name}" to My Saved Templates.`);
+          return updated;
+        }
+        if (target.kind === "text") {
+          const updated = saveCustomTemplate({
+            name,
+            kind: "text",
+            text: draft?.draftText ?? target.initialText ?? "",
+          });
+          notify(`Saved "${name}" to My Saved Templates.`);
+          return updated;
+        }
+        if (target.kind === "pdf") {
+          const bytes = draft?.bytes || target.bytes;
+          if (!bytes || bytes.length === 0) return null;
+          if (bytes.length > 1_500_000) {
+            notify("PDF template must be under 1.5 MB (try Compress PDF first!).");
+            return null;
+          }
+          const updated = saveCustomTemplate({
+            name,
+            kind: "pdf",
+            pdfBase64: bytesToBase64(bytes),
+          });
+          notify(`Saved PDF template "${name}" to My Saved Templates.`);
+          return updated;
+        }
+        return null;
+      } catch {
+        notify("Could not save template (browser storage full — try removing an old template).");
+        return null;
+      }
+    },
+    [notify]
+  );
+
   const forceCloseTab = useCallback((id: string) => {
     const prev = tabsRef.current;
     const idx = prev.findIndex((t) => t.id === id);
@@ -746,15 +1233,14 @@ export default function App() {
     }
   };
 
-  const focusedTabId =
-    splitActive && focusedPane === "right" && splitTabId ? splitTabId : activeTabId;
-  const focusedEditor = focusedTabId ? editorRefs.current.get(focusedTabId) : null;
-  const focusedTab = tabs.find((t) => t.id === focusedTabId) || null;
-  const activeTab = tabs.find((t) => t.id === activeTabId) || null;
-
   // Global keyboard shortcuts target the currently focused pane
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "F1") {
+        e.preventDefault();
+        setShowHelpModal((h) => !h);
+        return;
+      }
       const ctrl = e.ctrlKey || e.metaKey;
       if (!ctrl) return;
       const k = e.key.toLowerCase();
@@ -804,10 +1290,24 @@ export default function App() {
     e.preventDefault();
     setIsDragging(false);
     const files = Array.from(e.dataTransfer.files || []);
+    const items: PendingDropItem[] = [];
+    let skipped = 0;
     for (const f of files) {
+      const kind = detectDocKind(f.name);
+      if (!kind) {
+        skipped++;
+        continue;
+      }
       const buf = new Uint8Array(await f.arrayBuffer());
-      openPickedFile(f.name, null, buf);
+      items.push({
+        id: `drop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: f.name,
+        path: null,
+        kind,
+        bytes: buf,
+      });
     }
+    await handleIncomingDrop(items, skipped);
   };
 
   // Unsaved-changes modal handlers
@@ -1040,12 +1540,20 @@ export default function App() {
               <button
                 className="icon-btn"
                 onClick={() => focusedEditor?.print()}
-                title="Print (Ctrl+P)"
+                title="Smart Print Studio (Ctrl+P)"
               >
                 <Printer size={15} />
               </button>
             </>
           )}
+
+          <button
+            className={`icon-btn ${showHelpModal ? "active" : ""}`}
+            onClick={() => setShowHelpModal(true)}
+            title="Visual Help & Feature Guide (F1)"
+          >
+            <HelpCircle size={15} /> Help
+          </button>
 
           <div className="divider-v" />
           <button
@@ -1111,6 +1619,8 @@ export default function App() {
             onNewTextDoc={handleNewTextDoc}
             onOpenBatch={() => setShowBatchModal(true)}
             onOpenScan={() => setShowScanModal(true)}
+            onOpenTemplates={() => setTemplatesModalTab("templates")}
+            onOpenCompare={() => setShowCompareModal(true)}
             onOpenCommandPalette={() => setShowCommandPalette(true)}
             onOpenAppearance={() => setShowAppearanceModal(true)}
             onOpenRecent={(f) => openPaths([f.path])}
@@ -1183,6 +1693,10 @@ export default function App() {
                     ref={(el) => {
                       editorRefs.current.set(tab.id, el);
                     }}
+                    dropMergeAuto={dropMergeAuto}
+                    onToggleDropMergeAuto={() => updateDropMergeAuto(!dropMergeAuto, true)}
+                    onOpenCompare={() => setShowCompareModal(true)}
+                    onOpenAutoFill={() => setTemplatesModalTab("autofill")}
                     onOpenNewWordTab={openGeneratedWordTab}
                     onOpenNewExcelTab={openGeneratedExcelTab}
                     {...commonProps}
@@ -1314,8 +1828,67 @@ export default function App() {
 
       {isDragging && (
         <div className="drop-overlay">
-          <div className="drop-overlay-pill">Drop to open in SnappyPDF</div>
+          <div className="drop-overlay-pill">
+            {pendingDrop ? (
+              <>
+                <div>Drop to add files to merge into {pendingDrop.targetTitle}</div>
+                <div className="drop-overlay-sub">Added files will join your current merge queue</div>
+              </>
+            ) : focusedTab?.kind === "pdf" &&
+              !showBatchModal &&
+              !showScanModal &&
+              !showAppearanceModal &&
+              !showHelpModal &&
+              !showCompareModal &&
+              templatesModalTab === null ? (
+              <>
+                <div>
+                  {dropMergeAuto
+                    ? `Drop to merge straight into ${focusedTab.title}`
+                    : `Drop to merge into ${focusedTab.title}`}
+                </div>
+                <div className="drop-overlay-sub">
+                  {dropMergeAuto
+                    ? "Auto-Merge ON • Sorted 1–10 automatically • Ctrl+Z to undo"
+                    : "Reorder files, merge & print in one click, or open as separate tabs"}
+                </div>
+              </>
+            ) : (
+              <div>Drop to open in SnappyPDF</div>
+            )}
+          </div>
         </div>
+      )}
+
+      {pendingDrop && (
+        <DropMergeModal
+          targetTitle={pendingDrop.targetTitle}
+          items={pendingDrop.items}
+          position={dropInsertPos}
+          rememberAutoMerge={dropMergeAuto}
+          busy={mergingDrop}
+          progressText={mergeDropProgress}
+          onChangeItems={(next) =>
+            setPendingDrop((prev) => (prev ? { ...prev, items: next } : null))
+          }
+          onChangePosition={updateDropInsertPos}
+          onChangeRememberAutoMerge={(val) => updateDropMergeAuto(val, false)}
+          onMerge={(printAfter) =>
+            mergeDropItemsIntoPdf(
+              pendingDrop.targetTabId,
+              pendingDrop.targetTitle,
+              pendingDrop.items,
+              dropInsertPos,
+              printAfter
+            )
+          }
+          onOpenSeparateTabs={async () => {
+            const toOpen = pendingDrop.items;
+            setPendingDrop(null);
+            await openDropItemsAsTabs(toOpen);
+          }}
+          onCancel={() => setPendingDrop(null)}
+        />
       )}
 
       {showBatchModal && (
@@ -1340,7 +1913,53 @@ export default function App() {
           zenMode={zenMode}
           onChange={setAppearance}
           onToggleZen={() => setZenMode((z) => !z)}
+          onNotify={notify}
           onClose={() => setShowAppearanceModal(false)}
+        />
+      )}
+
+      {showHelpModal && (
+        <HelpGuideModal
+          onClose={() => setShowHelpModal(false)}
+          onOpenAppearance={() => setShowAppearanceModal(true)}
+          onOpenScan={() => setShowScanModal(true)}
+          onOpenBatch={() => setShowBatchModal(true)}
+          onOpenCompare={() => setShowCompareModal(true)}
+          onOpenTemplates={() => setTemplatesModalTab("templates")}
+        />
+      )}
+
+      {showCompareModal && (
+        <ComparePdfModal
+          openPdfTabs={tabs.filter((t) => t.kind === "pdf")}
+          initialTabA={focusedTab?.kind === "pdf" ? focusedTab : tabs.find((t) => t.kind === "pdf") || null}
+          onOpenReportPdf={openGeneratedPdfTab}
+          onNotify={notify}
+          onClose={() => setShowCompareModal(false)}
+        />
+      )}
+
+      {templatesModalTab && (
+        <TemplatesAutoFillModal
+          initialTab={templatesModalTab}
+          activeTab={focusedTab}
+          onOpenNewPdfTab={openGeneratedPdfTab}
+          onOpenNewWordTab={openGeneratedWordTab}
+          onOpenNewExcelTab={openGeneratedExcelTab}
+          onOpenNewTextTab={openGeneratedTextTab}
+          onSaveCurrentAsTemplate={handleSaveCurrentAsTemplate}
+          onAutoFillActivePdf={(profile) => {
+            if (focusedTab?.kind === "pdf") {
+              editorRefs.current.get(focusedTab.id)?.autoFillProfile?.(profile);
+            }
+          }}
+          onInsertTextIntoActivePdf={(text) => {
+            if (focusedTab?.kind === "pdf") {
+              editorRefs.current.get(focusedTab.id)?.insertTextAnnotation?.(text);
+            }
+          }}
+          onNotify={notify}
+          onClose={() => setTemplatesModalTab(null)}
         />
       )}
 
@@ -1367,6 +1986,10 @@ export default function App() {
           onToggleSplit={handleToggleSplitView}
           onToggleZen={() => setZenMode((z) => !z)}
           onOpenAppearance={() => setShowAppearanceModal(true)}
+          onOpenHelp={() => setShowHelpModal(true)}
+          onOpenCompare={() => setShowCompareModal(true)}
+          onOpenTemplates={() => setTemplatesModalTab("templates")}
+          onOpenAutoFill={() => setTemplatesModalTab("autofill")}
           onUpdateAppearance={setAppearance}
           onCheckUpdates={() => {
             setShowUpdateModal(true);

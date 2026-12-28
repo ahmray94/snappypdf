@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -10,13 +11,16 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
   BookOpen,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Clock,
   Columns2,
   CopyPlus,
   Droplets,
+  FileDiff,
   FilePlus2,
   FileSpreadsheet,
   FileText,
@@ -39,8 +43,11 @@ import {
   ShieldCheck,
   SquareX,
   Stamp,
+  StickyNote,
   Trash2,
   Undo2,
+  UserCheck,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
@@ -71,6 +78,7 @@ import {
 } from "./StampModal";
 import { DigitalSignModal } from "./DigitalSignModal";
 import { OcrModal } from "./OcrModal";
+import { PrintStudioModal } from "./PrintStudioModal";
 import {
   CompressPdfModal,
   CompressPreset,
@@ -94,6 +102,7 @@ import {
 } from "../utils/pdfDigitalSign";
 import {
   canvasToPngBytes,
+  detectDocKind,
   pickFolder,
   pickOpenFiles,
   pickSaveFile,
@@ -101,14 +110,36 @@ import {
   writeFileBytes,
 } from "../utils/tauriBridge";
 import {
+  DropInsertPosition,
+  convertFileToPdfBytes,
+  naturalSortByName,
+} from "../utils/fileToPdf";
+import {
   cloneAnnotationWithOffset,
   isBoxAnnotation,
   loadSnapEnabled,
   saveSnapEnabled,
 } from "../utils/snapGuides";
+import { ReviewItemStatus, summarizeReviewItems } from "../utils/stampLibrary";
+import {
+  OfficeAutoFillProfile,
+  loadAutoFillProfile,
+  matchFormFieldToProfile,
+} from "../utils/templatesAndAutofill";
 import { SessionDraftPayload } from "../utils/sessionStore";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+export interface AppendableFile {
+  name: string;
+  bytes: Uint8Array;
+}
+
+export interface AppendFilesResult {
+  addedPages: number;
+  mergedFiles: number;
+  failedFiles: string[];
+}
 
 export interface EditorHandle {
   save: (saveAs?: boolean) => Promise<void>;
@@ -116,12 +147,23 @@ export interface EditorHandle {
   print: () => void;
   toggleSearch?: () => void;
   toggleSidebar?: () => void;
+  openCompress?: () => void;
   getSessionDraft?: () => Promise<SessionDraftPayload | null>;
+  appendFiles?: (
+    files: AppendableFile[],
+    position?: DropInsertPosition
+  ) => Promise<AppendFilesResult>;
+  autoFillProfile?: (profile: OfficeAutoFillProfile) => number;
+  insertTextAnnotation?: (text: string) => void;
 }
 
 interface PdfEditorProps {
   tab: DocumentTab;
   isFocused?: boolean;
+  dropMergeAuto?: boolean;
+  onToggleDropMergeAuto?: () => void;
+  onOpenCompare?: () => void;
+  onOpenAutoFill?: () => void;
   onMarkDirty: (dirty: boolean) => void;
   onUpdateTabMeta: (patch: Partial<DocumentTab>) => void;
   onOpenNewPdfTab: (title: string, bytes: Uint8Array) => void;
@@ -245,7 +287,7 @@ interface PdfPageCardProps {
   ocrLines?: OcrLineResult[];
   formValues: Record<string, string | boolean>;
   onFormValueChange: (fieldName: string, value: string | boolean) => void;
-  onReportFormCount: (pageId: string, count: number) => void;
+  onReportFormCount: (pageId: string, count: number, fieldNames?: string[]) => void;
   onReportBaseSize: (pageId: string, w: number, h: number) => void;
   onClickEditSpan: (pageId: string, span: PdfTextSpan) => void;
   onBeginTransform: () => void;
@@ -450,7 +492,11 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
             }
           }
           setFormFields(extractedFields);
-          onReportFormCount(spec.id, extractedFields.length);
+          onReportFormCount(
+            spec.id,
+            extractedFields.length,
+            extractedFields.map((f) => f.name)
+          );
         } catch {
           // cancelled or re-rendering
         }
@@ -666,6 +712,10 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     {
       tab,
       isFocused = true,
+      dropMergeAuto = false,
+      onToggleDropMergeAuto,
+      onOpenCompare,
+      onOpenAutoFill,
       onMarkDirty,
       onUpdateTabMeta,
       onOpenNewPdfTab,
@@ -685,6 +735,12 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [activePageId, setActivePageId] = useState<string | null>(null);
     const [selectedPageIds, setSelectedPageIds] = useState<Set<string>>(new Set());
     const lastClickedIdxRef = useRef<number | null>(null);
+    const sourcesRef = useRef(sources);
+    const proxiesRef = useRef(proxies);
+    const activePageIdRef = useRef(activePageId);
+    sourcesRef.current = sources;
+    proxiesRef.current = proxies;
+    activePageIdRef.current = activePageId;
 
     const [annotations, setAnnotations] = useState<Annotation[]>([]);
     const [undoStack, setUndoStack] = useState<Array<{ pages: PageSpec[]; annotations: Annotation[] }>>([]);
@@ -693,6 +749,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     // Fillable Forms state
     const [formValues, setFormValues] = useState<Record<string, string | boolean>>({});
     const [formCountsByPage, setFormCountsByPage] = useState<Record<string, number>>({});
+    const formFieldNamesRef = useRef<Map<string, string[]>>(new Map());
     const [flattenFormsOnSave, setFlattenFormsOnSave] = useState(false);
 
     // Offline Windows OCR state
@@ -711,11 +768,13 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [forceEditId, setForceEditId] = useState<string | null>(null);
     const [showSidebar, setShowSidebar] = useState(false);
-    const [sidebarTab, setSidebarTab] = useState<"pages" | "outline">("pages");
+    const [sidebarTab, setSidebarTab] = useState<"pages" | "review" | "outline">("pages");
+    const [reviewFilter, setReviewFilter] = useState<"all" | ReviewItemStatus>("all");
     const [outlineNodes, setOutlineNodes] = useState<PdfOutlineNode[]>([]);
     const [showToolsMenu, setShowToolsMenu] = useState(false);
     const [showSignatureModal, setShowSignatureModal] = useState(false);
     const [showStampModal, setShowStampModal] = useState(false);
+    const [showPrintStudio, setShowPrintStudio] = useState(false);
     const [showCompressModal, setShowCompressModal] = useState(false);
     const [compressBusy, setCompressBusy] = useState(false);
     const [compressProgress, setCompressProgress] = useState("");
@@ -872,9 +931,15 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       pageBaseSizesRef.current.set(pageId, { w, h });
     }, []);
 
-    const handleReportFormCount = useCallback((pageId: string, count: number) => {
-      setFormCountsByPage((prev) => (prev[pageId] === count ? prev : { ...prev, [pageId]: count }));
-    }, []);
+    const handleReportFormCount = useCallback(
+      (pageId: string, count: number, fieldNames?: string[]) => {
+        if (fieldNames) {
+          formFieldNamesRef.current.set(pageId, fieldNames);
+        }
+        setFormCountsByPage((prev) => (prev[pageId] === count ? prev : { ...prev, [pageId]: count }));
+      },
+      []
+    );
 
     const handleFormValueChange = useCallback(
       (fieldName: string, value: string | boolean) => {
@@ -1517,6 +1582,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         else if (k === "p") setTool("pen");
         else if (k === "m") setTool("highlighter");
         else if (k === "t") setTool("text");
+        else if (k === "n") setTool("stickyNote");
         else if (k === "e") setTool("whiteout");
         else if (k === "r") setTool("redact");
         else if (k === "x") setTool("eraser");
@@ -1703,32 +1769,98 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       setActivePageId(blank.id);
     };
 
-    const mergeAnotherPdf = async () => {
-      const picked = await pickOpenFiles(true, "pdf");
-      if (picked.length === 0) return;
-      pushHistory();
-      const nextSources = new Map(sources);
-      const nextProxies = new Map(proxies);
-      const addedPages: PageSpec[] = [];
+    const pushHistoryRef = useRef(pushHistory);
+    pushHistoryRef.current = pushHistory;
+    const passwordRequiredRef = useRef(passwordRequired);
+    passwordRequiredRef.current = passwordRequired;
 
-      for (const file of picked) {
-        const srcId = `merge-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        nextSources.set(srcId, file.bytes);
-        const proxy = await pdfjsLib.getDocument({ data: file.bytes.slice() }).promise;
-        nextProxies.set(srcId, proxy);
-        for (let i = 0; i < proxy.numPages; i++) {
-          addedPages.push({
-            id: `p-${srcId}-${i}`,
-            sourceId: srcId,
-            sourcePageIndex: i,
-            rotation: 0,
+    const appendFiles = useCallback(
+      async (
+        files: AppendableFile[],
+        position: DropInsertPosition = "end"
+      ): Promise<AppendFilesResult> => {
+        if (files.length === 0) {
+          return { addedPages: 0, mergedFiles: 0, failedFiles: [] };
+        }
+        if (passwordRequiredRef.current) {
+          onNotify("Unlock this password-protected PDF before merging files into it.");
+          return {
+            addedPages: 0,
+            mergedFiles: 0,
+            failedFiles: files.map((f) => f.name),
+          };
+        }
+
+        const nextSources = new Map(sourcesRef.current);
+        const nextProxies = new Map(proxiesRef.current);
+        const addedPages: PageSpec[] = [];
+        const failedFiles: string[] = [];
+        let mergedFiles = 0;
+
+        for (const file of files) {
+          try {
+            const kind = detectDocKind(file.name);
+            if (!kind) {
+              failedFiles.push(file.name);
+              continue;
+            }
+            const pdfBytes = await convertFileToPdfBytes(file.name, kind, file.bytes);
+            const srcId = `merge-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+            const proxy = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+            nextSources.set(srcId, pdfBytes);
+            nextProxies.set(srcId, proxy);
+            for (let i = 0; i < proxy.numPages; i++) {
+              addedPages.push({
+                id: `p-${srcId}-${i}`,
+                sourceId: srcId,
+                sourcePageIndex: i,
+                rotation: 0,
+              });
+            }
+            mergedFiles++;
+          } catch {
+            failedFiles.push(file.name);
+          }
+        }
+
+        if (addedPages.length > 0) {
+          pushHistoryRef.current();
+          setSources(nextSources);
+          setProxies(nextProxies);
+          setPages((prev) => {
+            if (position === "afterCurrent" && activePageIdRef.current) {
+              const idx = prev.findIndex((p) => p.id === activePageIdRef.current);
+              if (idx >= 0) {
+                const copy = [...prev];
+                copy.splice(idx + 1, 0, ...addedPages);
+                return copy;
+              }
+            }
+            return [...prev, ...addedPages];
           });
         }
+
+        return { addedPages: addedPages.length, mergedFiles, failedFiles };
+      },
+      [onNotify]
+    );
+
+    const mergeAnotherPdf = async () => {
+      const picked = await pickOpenFiles(true, "all");
+      if (picked.length === 0) return;
+      const ordered = naturalSortByName(picked);
+      const res = await appendFiles(
+        ordered.map((f) => ({ name: f.name, bytes: f.bytes })),
+        "end"
+      );
+      if (res.addedPages > 0) {
+        onNotify(
+          `Merged ${res.mergedFiles} file(s) (+${res.addedPages} pages) into ${tab.title}` +
+            (res.failedFiles.length > 0 ? ` (${res.failedFiles.length} skipped)` : "")
+        );
+      } else if (res.failedFiles.length > 0) {
+        onNotify(`Could not merge: ${res.failedFiles.join(", ")}`);
       }
-      setSources(nextSources);
-      setProxies(nextProxies);
-      setPages((prev) => [...prev, ...addedPages]);
-      onNotify(`Merged ${addedPages.length} page(s) into document.`);
     };
 
     const activateQuickStamp = (meta: StampPlacementMeta) => {
@@ -1838,17 +1970,99 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       pageNumbers,
     ]);
 
+    const autoFillProfile = useCallback(
+      (profile: OfficeAutoFillProfile): number => {
+        const allFieldNames = new Set<string>();
+        formFieldNamesRef.current.forEach((names) => {
+          for (const n of names) allFieldNames.add(n);
+        });
+        let filled = 0;
+        const updates: Record<string, string> = {};
+        allFieldNames.forEach((fieldName) => {
+          const val = matchFormFieldToProfile(fieldName, profile);
+          if (val) {
+            updates[fieldName] = val;
+            filled++;
+          }
+        });
+        if (filled > 0) {
+          setFormValues((prev) => ({ ...prev, ...updates }));
+          onMarkDirty(true);
+          onNotify(`Auto-filled ${filled} PDF form field(s) from your Office Profile!`);
+        } else if (allFieldNames.size === 0) {
+          onNotify(
+            "This PDF has no fillable form fields — use the '+ Name / Company / Address' buttons in Auto-Fill to drop text boxes directly onto the page."
+          );
+        } else {
+          onNotify("No matching profile details found — fill out your Office Auto-Fill Profile first.");
+        }
+        return filled;
+      },
+      [onMarkDirty, onNotify]
+    );
+
+    const insertTextAnnotation = useCallback(
+      (text: string) => {
+        const targetPageId = activePageIdRef.current || pages[0]?.id;
+        if (!targetPageId || !text.trim()) return;
+        pushHistoryRef.current();
+        const id = `af-txt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const estWidth = Math.max(0.14, Math.min(0.75, text.length * 0.0125 + 0.04));
+        setAnnotations((prev) => [
+          ...prev,
+          {
+            id,
+            pageId: targetPageId,
+            kind: "text",
+            x: 0.14,
+            y: 0.18,
+            width: estWidth,
+            height: 0.036,
+            text,
+            color: "#111827",
+            backgroundColor: "transparent",
+            fontSize: 13,
+            fontFamily: "Helvetica",
+            bold: false,
+            italic: false,
+            opacity: 1,
+          },
+        ]);
+        setTool("select");
+        setSelectedId(id);
+        onNotify(`Placed "${text.slice(0, 32)}" — drag it into position with Smart Snap.`);
+      },
+      [pages, onNotify]
+    );
+
     useImperativeHandle(
       ref,
       () => ({
         save: saveDocument,
         exportPdf: () => saveDocument(true),
-        print: () => window.print(),
+        print: () => {
+          if (pages.length > 0 && !passwordRequiredRef.current) {
+            setShowPrintStudio(true);
+          } else {
+            window.print();
+          }
+        },
         toggleSearch: () => setShowSearch((s) => !s),
         toggleSidebar: () => setShowSidebar((s) => !s),
+        openCompress: () => setShowCompressModal(true),
         getSessionDraft,
+        appendFiles,
+        autoFillProfile,
+        insertTextAnnotation,
       }),
-      [saveDocument, getSessionDraft]
+      [
+        saveDocument,
+        getSessionDraft,
+        appendFiles,
+        autoFillProfile,
+        insertTextAnnotation,
+        pages.length,
+      ]
     );
 
     const scrollToPage = (pageId: string) => {
@@ -1884,6 +2098,26 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       0,
       pages.findIndex((p) => p.id === activePageId)
     );
+
+    const reviewSummary = useMemo(
+      () => summarizeReviewItems(pages, annotations),
+      [pages, annotations]
+    );
+
+    const filteredReviewItems = useMemo(() => {
+      if (reviewFilter === "all") return reviewSummary.items;
+      return reviewSummary.items.filter((it) => it.status === reviewFilter);
+    }, [reviewSummary.items, reviewFilter]);
+
+    const jumpToReviewItem = (pageId: string, annotationId: string, openEditor = false) => {
+      scrollToPage(pageId);
+      setTool("select");
+      setSelectedId(annotationId);
+      if (openEditor) {
+        setForceEditId(null);
+        window.setTimeout(() => setForceEditId(annotationId), 40);
+      }
+    };
 
     return (
       <div className="editor-shell">
@@ -1932,9 +2166,60 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             <button
               className="icon-btn"
               onClick={() => setShowStampModal(true)}
-              title="All Quick Stamps (Approved, Paid, In Progress, Custom...)"
+              title="Quick Stamps & Saved Custom Stamp Library"
             >
               <Stamp size={14} />
+            </button>
+            <button
+              className={`icon-btn ${tool === "stickyNote" ? "active" : ""}`}
+              onClick={() =>
+                setTool((cur) => (cur === "stickyNote" ? "select" : "stickyNote"))
+              }
+              title="Drop Collapsible Sticky Note Comment (N)"
+              style={{ color: "#b45309" }}
+            >
+              <StickyNote size={14} />
+            </button>
+            <button
+              className={`icon-btn ${showSidebar && sidebarTab === "review" ? "active" : ""}`}
+              onClick={() => {
+                if (showSidebar && sidebarTab === "review") {
+                  setShowSidebar(false);
+                } else {
+                  setSidebarTab("review");
+                  setShowSidebar(true);
+                }
+              }}
+              title="Checklist & Review Tracker Sidebar — tally & jump to all [✓], [✗], In Progress stamps & Sticky Notes"
+              style={{ fontSize: 11.5 }}
+            >
+              <ClipboardList size={14} />
+              {reviewSummary.totalTracked > 0 ? (
+                <span className="review-subbar-tally">
+                  {reviewSummary.doneCount > 0 && (
+                    <span style={{ color: "#15803d" }}>✓{reviewSummary.doneCount}</span>
+                  )}
+                  {reviewSummary.unfinishedCount > 0 && (
+                    <span style={{ color: "#dc2626" }}>✗{reviewSummary.unfinishedCount}</span>
+                  )}
+                  {reviewSummary.inProgressCount > 0 && (
+                    <span style={{ color: "#d97706" }}>⏱{reviewSummary.inProgressCount}</span>
+                  )}
+                  {reviewSummary.openNotesCount + reviewSummary.resolvedNotesCount > 0 && (
+                    <span style={{ color: "#2563eb" }}>
+                      📝{reviewSummary.openNotesCount + reviewSummary.resolvedNotesCount}
+                    </span>
+                  )}
+                  {reviewSummary.doneCount === 0 &&
+                    reviewSummary.unfinishedCount === 0 &&
+                    reviewSummary.inProgressCount === 0 &&
+                    reviewSummary.openNotesCount + reviewSummary.resolvedNotesCount === 0 && (
+                      <span>Review ({reviewSummary.totalTracked})</span>
+                    )}
+                </span>
+              ) : (
+                "Review"
+              )}
             </button>
             <button
               className={`icon-btn ${snapEnabled ? "active" : ""}`}
@@ -2039,6 +2324,28 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                     <ImageIcon size={14} color="#8b5cf6" /> Export Pages → PNG / JPG...
                   </button>
                   <div style={{ height: 1, background: "var(--border)", margin: "4px 6px" }} />
+                  {onOpenCompare && (
+                    <button
+                      className="tools-dropdown-item"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        onOpenCompare();
+                      }}
+                    >
+                      <FileDiff size={14} color="#db2777" /> Compare with Another PDF...
+                    </button>
+                  )}
+                  {onOpenAutoFill && (
+                    <button
+                      className="tools-dropdown-item"
+                      onClick={() => {
+                        setShowToolsMenu(false);
+                        onOpenAutoFill();
+                      }}
+                    >
+                      <UserCheck size={14} color="#16a34a" /> Auto-Fill Form / Office Profile...
+                    </button>
+                  )}
                   <button
                     className="tools-dropdown-item"
                     onClick={() => {
@@ -2084,6 +2391,22 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                   >
                     <ShieldCheck size={14} /> Digital Certificate Sign (PFX)...
                   </button>
+                  {onToggleDropMergeAuto && (
+                    <>
+                      <div style={{ height: 1, background: "var(--border)", margin: "4px 6px" }} />
+                      <button
+                        className="tools-dropdown-item"
+                        onClick={() => {
+                          setShowToolsMenu(false);
+                          onToggleDropMergeAuto();
+                        }}
+                        title="When ON, dropping PDFs or images onto an open PDF merges them immediately without asking"
+                      >
+                        <Files size={14} color={dropMergeAuto ? "var(--accent)" : undefined} />
+                        Auto-Merge Dropped Files: {dropMergeAuto ? "ON" : "OFF"}
+                      </button>
+                    </>
+                  )}
                   {pages.length > 1 && (
                     <button
                       className="tools-dropdown-item"
@@ -2114,6 +2437,22 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             {totalFormFields > 0 && (
               <>
                 <div className="divider-v" />
+                <button
+                  className="icon-btn"
+                  style={{ fontSize: 11.5, color: "#15803d" }}
+                  onClick={() => {
+                    const prof = loadAutoFillProfile();
+                    const hasAny = Object.values(prof).some((v) => v.trim().length > 0);
+                    if (!hasAny && onOpenAutoFill) {
+                      onOpenAutoFill();
+                    } else {
+                      autoFillProfile(prof);
+                    }
+                  }}
+                  title="Auto-fill matching PDF form fields using your saved Office Profile"
+                >
+                  <Wand2 size={13} /> Auto-Fill
+                </button>
                 <button
                   className={`icon-btn ${flattenFormsOnSave ? "active" : ""}`}
                   style={{ fontSize: 11.5 }}
@@ -2235,25 +2574,213 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           {showSidebar && (
             <aside className="pdf-sidebar">
               <div className="pdf-sidebar-header">
-                <div style={{ display: "flex", gap: 4 }}>
+                <div style={{ display: "flex", gap: 3, width: "100%" }}>
                   <button
                     className={`icon-btn ${sidebarTab === "pages" ? "active" : ""}`}
-                    style={{ height: 24, fontSize: 11.5, padding: "0 8px" }}
+                    style={{ height: 24, fontSize: 11, padding: "0 7px" }}
                     onClick={() => setSidebarTab("pages")}
                   >
                     Pages
                   </button>
                   <button
+                    className={`icon-btn ${sidebarTab === "review" ? "active" : ""}`}
+                    style={{ height: 24, fontSize: 11, padding: "0 7px" }}
+                    onClick={() => setSidebarTab("review")}
+                    title="Checklist & Review Tracker"
+                  >
+                    <ClipboardList size={12} /> Review
+                    {reviewSummary.totalTracked > 0 ? ` (${reviewSummary.totalTracked})` : ""}
+                  </button>
+                  <button
                     className={`icon-btn ${sidebarTab === "outline" ? "active" : ""}`}
-                    style={{ height: 24, fontSize: 11.5, padding: "0 8px" }}
+                    style={{ height: 24, fontSize: 11, padding: "0 7px" }}
                     onClick={() => setSidebarTab("outline")}
                   >
-                    <BookOpen size={12} /> Outline
+                    <BookOpen size={12} />
                   </button>
                 </div>
               </div>
 
-              {sidebarTab === "outline" ? (
+              {sidebarTab === "review" ? (
+                <div className="review-tracker-panel">
+                  <div className="review-tally-grid">
+                    <button
+                      className={`review-tally-chip ${reviewFilter === "done" ? "active" : ""}`}
+                      onClick={() =>
+                        setReviewFilter((f) => (f === "done" ? "all" : "done"))
+                      }
+                      title="Filter Done [✓] items"
+                    >
+                      <CheckSquare size={12} color="#15803d" />
+                      <strong style={{ color: "#15803d" }}>{reviewSummary.doneCount}</strong>
+                      <span>Done</span>
+                    </button>
+                    <button
+                      className={`review-tally-chip ${reviewFilter === "unfinished" ? "active" : ""}`}
+                      onClick={() =>
+                        setReviewFilter((f) => (f === "unfinished" ? "all" : "unfinished"))
+                      }
+                      title="Filter Unfinished [✗] items"
+                    >
+                      <SquareX size={12} color="#dc2626" />
+                      <strong style={{ color: "#dc2626" }}>{reviewSummary.unfinishedCount}</strong>
+                      <span>Open ✗</span>
+                    </button>
+                    <button
+                      className={`review-tally-chip ${reviewFilter === "in-progress" ? "active" : ""}`}
+                      onClick={() =>
+                        setReviewFilter((f) => (f === "in-progress" ? "all" : "in-progress"))
+                      }
+                      title="Filter In Progress items"
+                    >
+                      <Clock size={12} color="#d97706" />
+                      <strong style={{ color: "#d97706" }}>{reviewSummary.inProgressCount}</strong>
+                      <span>In Prog</span>
+                    </button>
+                    <button
+                      className={`review-tally-chip ${reviewFilter === "note" ? "active" : ""}`}
+                      onClick={() =>
+                        setReviewFilter((f) => (f === "note" ? "all" : "note"))
+                      }
+                      title="Filter Sticky Notes"
+                    >
+                      <StickyNote size={12} color="#2563eb" />
+                      <strong style={{ color: "#2563eb" }}>
+                        {reviewSummary.openNotesCount + reviewSummary.resolvedNotesCount}
+                      </strong>
+                      <span>Notes</span>
+                    </button>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 4,
+                      padding: "6px 8px",
+                      borderBottom: "1px solid var(--border)",
+                    }}
+                  >
+                    <button
+                      className="icon-btn"
+                      style={{ height: 24, fontSize: 11, flex: 1 }}
+                      onClick={() => {
+                        setTool("stickyNote");
+                        onNotify("Click anywhere on a page to drop a Sticky Note.");
+                      }}
+                    >
+                      <StickyNote size={12} color="#d97706" /> + Sticky Note
+                    </button>
+                    {reviewFilter !== "all" && (
+                      <button
+                        className="icon-btn"
+                        style={{ height: 24, fontSize: 11 }}
+                        onClick={() => setReviewFilter("all")}
+                      >
+                        Show All
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="pdf-thumbs-list" style={{ gap: 6, padding: 8 }}>
+                    {filteredReviewItems.length === 0 ? (
+                      <div
+                        style={{
+                          padding: "18px 10px",
+                          fontSize: 11.5,
+                          color: "var(--text-muted)",
+                          textAlign: "center",
+                          lineHeight: 1.5,
+                        }}
+                      >
+                        {reviewSummary.totalTracked === 0
+                          ? "Place [✓], [✗], In Progress stamps, or Sticky Notes (N) to track progress across all pages."
+                          : "No items match this filter."}
+                      </div>
+                    ) : (
+                      filteredReviewItems.map((item) => (
+                        <div
+                          key={item.annotationId}
+                          className={`review-item-card ${selectedId === item.annotationId ? "selected" : ""}`}
+                          onClick={() =>
+                            jumpToReviewItem(
+                              item.pageId,
+                              item.annotationId,
+                              item.status === "note"
+                            )
+                          }
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <span
+                              className="review-status-dot"
+                              style={{ background: item.color }}
+                            />
+                            <span
+                              style={{
+                                fontSize: 11.5,
+                                fontWeight: 700,
+                                color: "var(--text-primary)",
+                                flex: 1,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                textDecoration: item.resolved ? "line-through" : "none",
+                                opacity: item.resolved ? 0.65 : 1,
+                              }}
+                            >
+                              {item.label}
+                            </span>
+                            <span className="review-page-pill">P.{item.pageNumber}</span>
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 11,
+                              color: "var(--text-secondary)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {item.previewText}
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "flex-end", gap: 2, marginTop: 2 }}>
+                            {item.status === "note" && (
+                              <button
+                                className="mini-icon-btn"
+                                title={item.resolved ? "Reopen note" : "Mark resolved"}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleUpdateAnnotation(
+                                    item.annotationId,
+                                    { resolved: !item.resolved },
+                                    false
+                                  );
+                                }}
+                              >
+                                <Check
+                                  size={12}
+                                  color={item.resolved ? "#15803d" : "var(--text-muted)"}
+                                />
+                              </button>
+                            )}
+                            <button
+                              className="mini-icon-btn danger"
+                              title="Remove from page"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteAnnotation(item.annotationId);
+                              }}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : sidebarTab === "outline" ? (
                 <div className="pdf-thumbs-list" style={{ gap: 2 }}>
                   {outlineNodes.length === 0 ? (
                     <div style={{ padding: 14, fontSize: 12, color: "var(--text-muted)", textAlign: "center" }}>
@@ -2302,6 +2829,17 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                     <button className="icon-btn" style={{ height: 26, fontSize: 11.5 }} onClick={() => setShowSplitModal(true)}>
                       <Scissors size={13} /> Split
                     </button>
+                  </div>
+                  <div
+                    style={{
+                      padding: "4px 10px 6px",
+                      fontSize: 10.5,
+                      color: "var(--text-muted)",
+                      borderBottom: "1px solid var(--border)",
+                      textAlign: "center",
+                    }}
+                  >
+                    Tip: Drag &amp; drop PDFs onto window to merge
                   </div>
                   {selectedPageIds.size > 0 && (
                     <div className="batch-bar">
@@ -2633,6 +3171,26 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             pageCount={ocrModalData.pageCount}
             onClose={() => setOcrModalData(null)}
             onExportSearchablePdf={createSearchablePdfFromOcr}
+          />
+        )}
+
+        {showPrintStudio && pages.length > 0 && (
+          <PrintStudioModal
+            docTitle={tab.title}
+            sources={sources}
+            proxies={proxies}
+            pages={pages}
+            activePageIdx={activeIdx}
+            selectedPageIndices={pages
+              .map((p, i) => (selectedPageIds.has(p.id) ? i : -1))
+              .filter((i) => i >= 0)}
+            annotations={annotations}
+            formValues={formValues}
+            watermark={watermark}
+            pageNumbers={pageNumbers}
+            onSaveAsNewPdfTab={onOpenNewPdfTab}
+            onNotify={onNotify}
+            onClose={() => setShowPrintStudio(false)}
           />
         )}
       </div>

@@ -15,6 +15,7 @@ import {
   Pencil,
   Square,
   Stamp,
+  StickyNote,
   Trash2,
   Type,
   Wand2,
@@ -48,6 +49,7 @@ const TOOL_HINTS: Partial<Record<ToolType, string>> = {
   pen: "Draw freely • Esc to finish",
   highlighter: "Drag to highlight • Esc to finish",
   text: "Click anywhere to type (auto-expands on one line • Enter for new line)",
+  stickyNote: "Click anywhere on the page to drop a collapsible Sticky Note • Esc to finish",
   whiteout: "Click any existing PDF text to edit in place — or drag to whiteout & replace",
   redact: "Drag to permanently blackout sensitive info",
   rect: "Drag to draw rectangle",
@@ -292,6 +294,13 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
           onClick={() => onSelectTool("text")}
         >
           <Type size={17} />
+        </button>
+        <button
+          className={`tool-btn ${tool === "stickyNote" ? "active" : ""}`}
+          title="Drop Collapsible Sticky Note Comment (N)"
+          onClick={() => onSelectTool("stickyNote")}
+        >
+          <StickyNote size={17} />
         </button>
 
         {showWhiteoutRedact && (

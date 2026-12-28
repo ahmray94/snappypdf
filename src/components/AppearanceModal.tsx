@@ -1,6 +1,7 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Check,
+  FolderCog,
   Grid2x2,
   Maximize2,
   Moon,
@@ -10,6 +11,11 @@ import {
   Sun,
   X,
 } from "lucide-react";
+import {
+  getExplorerMenuInstalled,
+  isTauriEnv,
+  setExplorerMenuInstalled,
+} from "../utils/tauriBridge";
 import {
   AppearanceConfig,
   CanvasBackdrop,
@@ -24,6 +30,7 @@ interface AppearanceModalProps {
   zenMode: boolean;
   onChange: (next: AppearanceConfig) => void;
   onToggleZen: () => void;
+  onNotify?: (msg: string) => void;
   onClose: () => void;
 }
 
@@ -32,8 +39,34 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   zenMode,
   onChange,
   onToggleZen,
+  onNotify,
   onClose,
 }) => {
+  const [explorerMenuOn, setExplorerMenuOn] = useState<boolean | null>(null);
+  const [explorerBusy, setExplorerBusy] = useState(false);
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    getExplorerMenuInstalled().then((v) => setExplorerMenuOn(v));
+  }, []);
+
+  const handleToggleExplorerMenu = async () => {
+    if (explorerBusy || explorerMenuOn === null) return;
+    setExplorerBusy(true);
+    try {
+      const next = await setExplorerMenuInstalled(!explorerMenuOn);
+      setExplorerMenuOn(next);
+      onNotify?.(
+        next
+          ? "Added SnappyPDF to Windows File Explorer right-click menu!"
+          : "Removed SnappyPDF from Windows File Explorer right-click menu."
+      );
+    } catch (err) {
+      onNotify?.(`Could not update Explorer menu: ${String(err)}`);
+    } finally {
+      setExplorerBusy(false);
+    }
+  };
   const update = (patch: Partial<AppearanceConfig>) => {
     onChange({ ...config, ...patch });
   };
@@ -208,6 +241,45 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
             ))}
           </div>
         </div>
+
+        {/* Windows Explorer Right-Click Menu Integration */}
+        {isTauriEnv() && explorerMenuOn !== null && (
+          <div className="appearance-section">
+            <div className="appearance-label">Windows Explorer Integration</div>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                padding: "9px 11px",
+                borderRadius: 10,
+                border: "1px solid var(--border)",
+                background: "var(--bg-subtle)",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                <FolderCog size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    Right-Click Quick Actions Menu
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                    Combine PDFs, Combine &amp; Print, Convert to PDF, Compress from any folder
+                  </div>
+                </div>
+              </div>
+              <button
+                className={`icon-btn ${explorerMenuOn ? "primary" : ""}`}
+                style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
+                disabled={explorerBusy}
+                onClick={handleToggleExplorerMenu}
+              >
+                {explorerBusy ? "Saving..." : explorerMenuOn ? "Enabled" : "Enable"}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Footer Actions */}
         <div

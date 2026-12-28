@@ -1,11 +1,13 @@
 import React from "react";
 import {
   FileCode2,
+  FileDiff,
   FilePlus2,
   FileSpreadsheet,
   FileText,
   FolderOpen,
   Layers,
+  LayoutTemplate,
   Palette,
   ScanLine,
   Search,
@@ -24,6 +26,8 @@ interface HomeScreenProps {
   onNewTextDoc: () => void;
   onOpenBatch: () => void;
   onOpenScan: () => void;
+  onOpenTemplates: () => void;
+  onOpenCompare: () => void;
   onOpenCommandPalette: () => void;
   onOpenAppearance: () => void;
   onOpenRecent: (file: RecentFile) => void;
@@ -53,6 +57,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onNewTextDoc,
   onOpenBatch,
   onOpenScan,
+  onOpenTemplates,
+  onOpenCompare,
   onOpenCommandPalette,
   onOpenAppearance,
   onOpenRecent,
@@ -151,6 +157,26 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <div>
             <div className="quick-card-title">Batch Convert</div>
             <div className="quick-card-sub">Folder &amp; files → PDF</div>
+          </div>
+        </button>
+
+        <button className="quick-card" onClick={onOpenTemplates}>
+          <div className="quick-icon-badge" style={{ background: "rgba(99, 102, 241, 0.12)", color: "#4f46e5" }}>
+            <LayoutTemplate size={18} />
+          </div>
+          <div>
+            <div className="quick-card-title">Templates &amp; Auto-Fill</div>
+            <div className="quick-card-sub">Fax, invoice, checklist &amp; profile</div>
+          </div>
+        </button>
+
+        <button className="quick-card" onClick={onOpenCompare}>
+          <div className="quick-icon-badge" style={{ background: "rgba(236, 72, 153, 0.12)", color: "#db2777" }}>
+            <FileDiff size={18} />
+          </div>
+          <div>
+            <div className="quick-card-title">Compare PDFs</div>
+            <div className="quick-card-sub">Spot visual &amp; text changes</div>
           </div>
         </button>
 

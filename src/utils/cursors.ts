@@ -38,6 +38,16 @@ export function getHighContrastCursor(tool: ToolType, color = "#e11d48"): string
     return svgCursor(svg, 12, 12, "text");
   }
 
+  // High-contrast sticky note pin cursor
+  if (tool === "stickyNote") {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+      <rect x="3" y="3" width="18" height="18" rx="3" fill="#fef3c7" stroke="#b45309" stroke-width="2"/>
+      <path d="M7 9 H17 M7 13 H14" stroke="#92400e" stroke-width="1.8" stroke-linecap="round"/>
+      <path d="M15 21 L21 15 H15 Z" fill="#f59e0b"/>
+    </svg>`;
+    return svgCursor(svg, 4, 4, "crosshair");
+  }
+
   // Bold dark-outlined eraser cursor
   if (tool === "eraser") {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">

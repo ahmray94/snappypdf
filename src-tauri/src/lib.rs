@@ -623,7 +623,7 @@ fn winhttp_get(url: &str) -> Result<Vec<u8>, String> {
         let is_https = comps.nScheme == WINHTTP_INTERNET_SCHEME(2); // INTERNET_SCHEME_HTTPS
         let port = comps.nPort;
 
-        let ua = HSTRING::from("SnappyPDF-Updater/0.7");
+        let ua = HSTRING::from("SnappyPDF-Updater/0.8");
         let h_session = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,

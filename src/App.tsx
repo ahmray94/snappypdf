@@ -9,12 +9,15 @@ import {
   FileText,
   FolderOpen,
   Layers,
+  Minimize2,
   Moon,
+  Palette,
   Plus,
   Printer,
   RefreshCw,
   Save,
   ScanLine,
+  Search,
   Sun,
   X,
 } from "lucide-react";
@@ -24,6 +27,8 @@ import { BatchModal } from "./components/BatchModal";
 import { ScanModal } from "./components/ScanModal";
 import { UpdateModal } from "./components/UpdateModal";
 import { ConfirmModal } from "./components/ConfirmModal";
+import { AppearanceModal } from "./components/AppearanceModal";
+import { CommandPaletteModal } from "./components/CommandPaletteModal";
 import { EditorHandle, PdfEditor } from "./components/PdfEditor";
 import { TiffFaxEditor } from "./components/TiffFaxEditor";
 import { ImageEditor } from "./components/ImageEditor";
@@ -41,6 +46,12 @@ import {
   saveSessionBlob,
   saveSessionManifest,
 } from "./utils/sessionStore";
+import {
+  AppearanceConfig,
+  applyAppearanceToDom,
+  loadAppearance,
+  saveAppearance,
+} from "./utils/themeEngine";
 import {
   checkGithubUpdate,
   clearRecentFiles,
@@ -72,9 +83,10 @@ export default function App() {
   const [splitRatio, setSplitRatio] = useState(50);
 
   const [recentFiles, setRecentFiles] = useState<RecentFile[]>(() => loadRecentFiles());
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
-    return (localStorage.getItem("snappypdf_theme") as "light" | "dark") || "light";
-  });
+  const [appearance, setAppearance] = useState<AppearanceConfig>(() => loadAppearance());
+  const [showAppearanceModal, setShowAppearanceModal] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [showBatchModal, setShowBatchModal] = useState(false);
   const [showScanModal, setShowScanModal] = useState(false);
@@ -111,9 +123,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("snappypdf_theme", theme);
-  }, [theme]);
+    applyAppearanceToDom(appearance);
+    saveAppearance(appearance);
+  }, [appearance]);
 
   // Dragging split divider
   useEffect(() => {
@@ -732,7 +744,13 @@ export default function App() {
       const ctrl = e.ctrlKey || e.metaKey;
       if (!ctrl) return;
       const k = e.key.toLowerCase();
-      if (k === "o") {
+      if (k === "k") {
+        e.preventDefault();
+        setShowCommandPalette((s) => !s);
+      } else if (e.key === "\\") {
+        e.preventDefault();
+        setZenMode((z) => !z);
+      } else if (k === "o") {
         e.preventDefault();
         handleBrowseOpen();
       } else if (k === "s") {
@@ -896,7 +914,7 @@ export default function App() {
 
   return (
     <div
-      className="app-shell"
+      className={`app-shell ${zenMode ? "zen-mode" : ""}`}
       onDragOver={(e) => {
         e.preventDefault();
         if (!isDragging) setIsDragging(true);
@@ -1016,6 +1034,20 @@ export default function App() {
           )}
 
           <div className="divider-v" />
+          <button
+            className="icon-btn"
+            onClick={() => setShowCommandPalette(true)}
+            title="Quick Command Bar (Ctrl+K)"
+          >
+            <Search size={14} />
+          </button>
+          <button
+            className={`icon-btn ${showAppearanceModal ? "active" : ""}`}
+            onClick={() => setShowAppearanceModal(true)}
+            title="Appearance & Palette Studio (4 Styles, 8 Palettes, Custom Colors)"
+          >
+            <Palette size={15} />
+          </button>
           {updateInfo?.has_update ? (
             <button
               className="icon-btn primary"
@@ -1039,10 +1071,15 @@ export default function App() {
           )}
           <button
             className="icon-btn"
-            onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+            onClick={() =>
+              setAppearance((prev) => ({
+                ...prev,
+                mode: prev.mode === "light" ? "dark" : "light",
+              }))
+            }
             title="Toggle Light / Dark Theme"
           >
-            {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+            {appearance.mode === "light" ? <Moon size={15} /> : <Sun size={15} />}
           </button>
         </div>
       </header>
@@ -1060,6 +1097,8 @@ export default function App() {
             onNewTextDoc={handleNewTextDoc}
             onOpenBatch={() => setShowBatchModal(true)}
             onOpenScan={() => setShowScanModal(true)}
+            onOpenCommandPalette={() => setShowCommandPalette(true)}
+            onOpenAppearance={() => setShowAppearanceModal(true)}
             onOpenRecent={(f) => openPaths([f.path])}
             onClearRecent={() => {
               clearRecentFiles();
@@ -1279,6 +1318,58 @@ export default function App() {
           onOpenScannedPdf={openGeneratedPdfTab}
           onNotify={notify}
         />
+      )}
+
+      {showAppearanceModal && (
+        <AppearanceModal
+          config={appearance}
+          zenMode={zenMode}
+          onChange={setAppearance}
+          onToggleZen={() => setZenMode((z) => !z)}
+          onClose={() => setShowAppearanceModal(false)}
+        />
+      )}
+
+      {showCommandPalette && (
+        <CommandPaletteModal
+          tabs={tabs}
+          recentFiles={recentFiles}
+          hasActiveTab={Boolean(activeTab)}
+          splitActive={splitActive}
+          zenMode={zenMode}
+          appearance={appearance}
+          onSelectTab={handleSelectTabFromStrip}
+          onOpenRecent={(f) => openPaths([f.path])}
+          onBrowseOpen={handleBrowseOpen}
+          onOpenScan={() => setShowScanModal(true)}
+          onOpenBatch={() => setShowBatchModal(true)}
+          onNewPdf={handleNewBlankPdf}
+          onNewWord={handleNewWordDoc}
+          onNewExcel={handleNewSpreadsheet}
+          onNewText={handleNewTextDoc}
+          onSave={() => focusedEditor?.save(false)}
+          onExportPdf={() => focusedEditor?.exportPdf()}
+          onPrint={() => focusedEditor?.print()}
+          onToggleSplit={handleToggleSplitView}
+          onToggleZen={() => setZenMode((z) => !z)}
+          onOpenAppearance={() => setShowAppearanceModal(true)}
+          onUpdateAppearance={setAppearance}
+          onCheckUpdates={() => {
+            setShowUpdateModal(true);
+            runUpdateCheck(false);
+          }}
+          onClose={() => setShowCommandPalette(false)}
+        />
+      )}
+
+      {zenMode && (
+        <button
+          className="zen-exit-pill"
+          onClick={() => setZenMode(false)}
+          title="Exit Zen Focus Mode (Ctrl+\)"
+        >
+          <Minimize2 size={13} /> Exit Zen (Ctrl+\)
+        </button>
       )}
 
       {showUpdateModal && (

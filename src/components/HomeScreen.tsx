@@ -6,7 +6,10 @@ import {
   FileText,
   FolderOpen,
   Layers,
+  Palette,
   ScanLine,
+  Search,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { RecentFile } from "../types/document";
@@ -21,8 +24,23 @@ interface HomeScreenProps {
   onNewTextDoc: () => void;
   onOpenBatch: () => void;
   onOpenScan: () => void;
+  onOpenCommandPalette: () => void;
+  onOpenAppearance: () => void;
   onOpenRecent: (file: RecentFile) => void;
   onClearRecent: () => void;
+}
+
+function formatRelativeTime(ts: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "Just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days === 1) return "Yesterday";
+  if (days < 7) return `${days}d ago`;
+  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -35,18 +53,40 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onNewTextDoc,
   onOpenBatch,
   onOpenScan,
+  onOpenCommandPalette,
+  onOpenAppearance,
   onOpenRecent,
   onClearRecent,
 }) => {
   return (
     <div className="home-screen">
       <div className="home-hero">
+        <div className="home-hero-badge">
+          <span className="brand-badge" style={{ width: 18, height: 18, fontSize: 10, borderRadius: 5 }}>
+            S
+          </span>
+          <span>All-in-One PDF &amp; Office Studio</span>
+          <Sparkles size={12} color="var(--accent)" />
+        </div>
+
         <h1>SnappyPDF</h1>
         <p>
-          All-in-one, clutter-free viewing &amp; editing for <strong>PDF</strong>,{" "}
+          Fast, offline, clutter-free viewing &amp; editing for <strong>PDF</strong>,{" "}
           <strong>TIFF / Fax</strong>, <strong>Word</strong>, <strong>Excel</strong>,{" "}
-          <strong>PowerPoint</strong>, <strong>Notes / MD / RTF</strong>, and <strong>Images</strong> — with side-by-side split view.
+          <strong>PowerPoint</strong>, <strong>Notes / MD / RTF</strong>, and <strong>Images</strong>.
         </p>
+
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
+          <button className="home-cmd-trigger" onClick={onOpenCommandPalette}>
+            <Search size={13} color="var(--accent)" />
+            <span>Quick Command Bar...</span>
+            <kbd className="kbd-chip">Ctrl+K</kbd>
+          </button>
+          <button className="home-cmd-trigger" onClick={onOpenAppearance}>
+            <Palette size={13} color="var(--accent)" />
+            <span>Themes &amp; Palettes</span>
+          </button>
+        </div>
       </div>
 
       <div
@@ -55,61 +95,79 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       >
         <div
           style={{
-            width: 48,
-            height: 48,
-            borderRadius: 14,
+            width: 50,
+            height: 50,
+            borderRadius: 15,
             background: "var(--accent-soft)",
             color: "var(--accent)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
+            boxShadow: "0 4px 14px var(--accent-soft)",
           }}
         >
           <FolderOpen size={24} />
         </div>
         <div style={{ fontSize: 15, fontWeight: 600 }}>
-          Drop any PDF, TIFF/Fax, Word, Excel, PowerPoint, Text/MD/RTF, or Image here
+          Drop any document here to open
         </div>
         <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
           or click to browse files &nbsp;•&nbsp; Ctrl+O
+        </div>
+        <div className="format-chips-row">
+          {["PDF", "TIFF / Fax", "DOCX", "XLSX / CSV", "PPTX", "MD / TXT / RTF", "Images"].map((f) => (
+            <span key={f} className="format-chip">
+              {f}
+            </span>
+          ))}
         </div>
       </div>
 
       <div className="quick-actions-grid">
         <button className="quick-card" onClick={onNewBlankPdf}>
-          <FilePlus2 size={20} color="#e11d48" />
+          <div className="quick-icon-badge" style={{ background: "rgba(225, 29, 72, 0.12)", color: "#e11d48" }}>
+            <FilePlus2 size={18} />
+          </div>
           <div>
             <div className="quick-card-title">New Blank PDF</div>
-            <div className="quick-card-sub">Draw, type &amp; sign</div>
+            <div className="quick-card-sub">Draw, stamp &amp; sign</div>
           </div>
         </button>
 
         <button className="quick-card" onClick={onOpenScan}>
-          <ScanLine size={20} color="#7c3aed" />
+          <div className="quick-icon-badge" style={{ background: "rgba(124, 58, 237, 0.12)", color: "#7c3aed" }}>
+            <ScanLine size={18} />
+          </div>
           <div>
             <div className="quick-card-title">Scan to PDF</div>
-            <div className="quick-card-sub">Scanner + auto OCR</div>
+            <div className="quick-card-sub">Flatbed / ADF + OCR</div>
           </div>
         </button>
 
         <button className="quick-card" onClick={onOpenBatch}>
-          <Layers size={20} color="#f59e0b" />
+          <div className="quick-icon-badge" style={{ background: "rgba(217, 119, 6, 0.12)", color: "#d97706" }}>
+            <Layers size={18} />
+          </div>
           <div>
-            <div className="quick-card-title">Batch Convert / Combine</div>
-            <div className="quick-card-sub">TIFF, images &amp; docs → PDF</div>
+            <div className="quick-card-title">Batch Convert</div>
+            <div className="quick-card-sub">Folder &amp; files → PDF</div>
           </div>
         </button>
 
         <button className="quick-card" onClick={onNewWordDoc}>
-          <FileText size={20} color="#2563eb" />
+          <div className="quick-icon-badge" style={{ background: "rgba(37, 99, 235, 0.12)", color: "#2563eb" }}>
+            <FileText size={18} />
+          </div>
           <div>
-            <div className="quick-card-title">Quick Word Doc</div>
-            <div className="quick-card-sub">Edit &amp; export PDF</div>
+            <div className="quick-card-title">Word Document</div>
+            <div className="quick-card-sub">Rich edit &amp; export PDF</div>
           </div>
         </button>
 
         <button className="quick-card" onClick={onNewSpreadsheet}>
-          <FileSpreadsheet size={20} color="#16a34a" />
+          <div className="quick-icon-badge" style={{ background: "rgba(22, 163, 74, 0.12)", color: "#16a34a" }}>
+            <FileSpreadsheet size={18} />
+          </div>
           <div>
             <div className="quick-card-title">Spreadsheet</div>
             <div className="quick-card-sub">Formulas, styles &amp; PDF</div>
@@ -117,7 +175,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </button>
 
         <button className="quick-card" onClick={onNewTextDoc}>
-          <FileCode2 size={20} color="#0d9488" />
+          <div className="quick-icon-badge" style={{ background: "rgba(13, 148, 136, 0.12)", color: "#0d9488" }}>
+            <FileCode2 size={18} />
+          </div>
           <div>
             <div className="quick-card-title">Note / Markdown</div>
             <div className="quick-card-sub">TXT, MD, RTF &amp; JSON</div>
@@ -147,6 +207,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <span className={`tab-kind-pill ${f.kind}`}>{f.kind}</span>
                 <span className="recent-name">{f.name}</span>
                 <span className="recent-path">{f.path}</span>
+                {f.openedAt > 0 && (
+                  <span className="recent-time">{formatRelativeTime(f.openedAt)}</span>
+                )}
               </button>
             ))}
           </div>

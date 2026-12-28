@@ -12,7 +12,8 @@ A fast, lightweight, clutter-free Windows desktop all-in-one viewer & editor for
 - Minimal multi-tab interface with drag-and-drop file opening, Recent Files, and **Unsaved Changes Protection** on tab close and app exit
 - **Side-by-Side Split View** with draggable divider — view a PDF invoice on the left while editing Excel, Word, or Notes on the right
 - Compact **floating contextual pill toolbar** — only reveals color, stroke, and font controls for the active tool
-- Light & Dark themes
+- **Appearance & Palette Studio:** 4 distinct workspace styles (**Atelier Paper**, **Obsidian Precision**, **Nordic Studio**, **Swiss Minimal**), **8 curated Light/Dark palettes** + custom brand accent color picker, 3 document desk backdrops (Dot Grid / Solid / Warm Paper), Comfortable/Compact density, and **Zen Focus Mode (`Ctrl+\`)**
+- **Quick Command Bar (`Ctrl+K`):** Instant Raycast/Linear-style launcher to switch tabs, open recent files, scan, convert, or swap themes in two keystrokes
 - Native Windows file dialogs, file associations, and printing (`Ctrl+P`)
 
 ### PDF Viewer & Editor
@@ -74,6 +75,8 @@ A fast, lightweight, clutter-free Windows desktop all-in-one viewer & editor for
 
 | Shortcut | Action |
 |---|---|
+| `Ctrl+K` | Open Quick Command Bar (tabs, tools, palettes) |
+| `Ctrl+\` | Toggle Zen Focus Mode (hide top chrome while reading/writing) |
 | `Ctrl+O` | Open file(s) |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |
 | `Ctrl+P` | Print |

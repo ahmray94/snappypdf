@@ -101,7 +101,11 @@ export function decodeTiffBytes(bytes: Uint8Array): DecodedTiffPage[] {
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext("2d")!;
-      const clamped = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+      const clamped = new Uint8ClampedArray(
+        rgba.buffer as ArrayBuffer,
+        rgba.byteOffset,
+        rgba.byteLength
+      );
       const imgData = new ImageData(clamped, w, h);
       ctx.putImageData(imgData, 0, 0);
 

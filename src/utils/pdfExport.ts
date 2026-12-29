@@ -15,10 +15,13 @@ import {
 } from "pdf-lib";
 import {
   Annotation,
+  BatesNumberConfig,
+  CustomFormFieldSpec,
   FontFamily,
   OcrLineResult,
   PageNumberConfig,
   PageSpec,
+  PdfOutlineNode,
   SheetData,
   WatermarkConfig,
 } from "../types/document";
@@ -26,6 +29,8 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import { PptxPresentation } from "./pptxIO";
 import { canvasToImageBytes, dataUrlToBytes as decodeDataUrlBytes } from "./binaryUtils";
 import { sanitizeHtml } from "./htmlSanitize";
+import { embedCustomFormFields } from "./pdfFormBuilder";
+import { drawBatesNumberOnPage, embedPdfOutlines } from "./pdfBookmarksAndBates";
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace("#", "").trim();
@@ -522,6 +527,13 @@ export interface BuildPdfOptions {
   redactionDpi?: number;
   /** Already-unlocked pdf.js proxies by sourceId so password-protected PDFs save cleanly without stream corruption. */
   unlockedProxies?: Map<string, PDFDocumentProxy>;
+  /** Sequential Bates numbering overlay configuration. */
+  batesNumbers?: BatesNumberConfig;
+  /** Newly designed AcroForm fields to embed as real fillable PDF form controls. */
+  customFormFields?: CustomFormFieldSpec[];
+  /** Custom or edited PDF outlines/bookmarks to write into /Outlines (when outlinesModified is true). */
+  outlines?: PdfOutlineNode[];
+  outlinesModified?: boolean;
   /** Optional custom page renderer (used in automated tests or headless environments). */
   renderRedactedPageToPng?: (
     pdfBytes: Uint8Array,
@@ -762,10 +774,19 @@ export async function buildEditedPdfBytes(
         if (pageNumbers?.enabled) {
           await drawPageNumberOnPage(doc, page, i, totalPages, pageNumbers, fontCache);
         }
+        if (options.batesNumbers?.enabled) {
+          await drawBatesNumberOnPage(doc, page, i, options.batesNumbers, fontCache);
+        }
         const pageAnns = annsByPage.get(spec.id);
         if (pageAnns && pageAnns.length > 0) {
           await drawAnnotationsOnPage(doc, page, pageAnns, fontCache);
         }
+      }
+      if (options.customFormFields && options.customFormFields.length > 0) {
+        await embedCustomFormFields(doc, pageSpecs, options.customFormFields);
+      }
+      if (options.outlinesModified && options.outlines) {
+        embedPdfOutlines(doc, options.outlines);
       }
       if (options.sanitizeMetadata) {
         sanitizePdfMetadata(doc);
@@ -851,6 +872,10 @@ export async function buildEditedPdfBytes(
       await drawPageNumberOnPage(outDoc, page, i, totalPages, pageNumbers, fontCache);
     }
 
+    if (options.batesNumbers?.enabled) {
+      await drawBatesNumberOnPage(outDoc, page, i, options.batesNumbers, fontCache);
+    }
+
     const pageAnns = annsByPage.get(spec.id);
     if (pageAnns && pageAnns.length > 0) {
       await drawAnnotationsOnPage(outDoc, page, pageAnns, fontCache);
@@ -859,6 +884,14 @@ export async function buildEditedPdfBytes(
 
   if (outDoc.getPageCount() === 0) {
     outDoc.addPage([612, 792]);
+  }
+
+  if (options.customFormFields && options.customFormFields.length > 0 && !hasPermanentRedactions) {
+    await embedCustomFormFields(outDoc, pageSpecs, options.customFormFields);
+  }
+
+  if (options.outlinesModified && options.outlines) {
+    embedPdfOutlines(outDoc, options.outlines);
   }
 
   if (options.sanitizeMetadata && !hasPermanentRedactions) {
@@ -870,7 +903,7 @@ export async function buildEditedPdfBytes(
     return intermediateBytes;
   }
 
-  return await applyPermanentRedactionsToPdf(
+  const redactedBytes = await applyPermanentRedactionsToPdf(
     intermediateBytes,
     pageSpecs,
     redactedPageIndices,
@@ -879,6 +912,21 @@ export async function buildEditedPdfBytes(
     options.redactionDpi ?? 250,
     options.renderRedactedPageToPng
   );
+  if (
+    (options.customFormFields && options.customFormFields.length > 0) ||
+    (options.outlinesModified && options.outlines)
+  ) {
+    const postDoc = await PDFDocument.load(redactedBytes, { ignoreEncryption: true });
+    if (options.customFormFields && options.customFormFields.length > 0) {
+      await embedCustomFormFields(postDoc, pageSpecs, options.customFormFields);
+    }
+    if (options.outlinesModified && options.outlines) {
+      embedPdfOutlines(postDoc, options.outlines);
+    }
+    sanitizePdfMetadata(postDoc);
+    return await postDoc.save();
+  }
+  return redactedBytes;
 }
 
 export interface ParsedPageRange {

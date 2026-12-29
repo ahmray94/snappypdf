@@ -18,16 +18,64 @@ pub struct OcrPageResult {
     pub image_height: u32,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct OcrLanguageInfo {
+    pub tag: String,
+    pub display_name: String,
+}
+
+#[tauri::command]
+pub fn list_ocr_languages() -> Vec<OcrLanguageInfo> {
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+    #[cfg(windows)]
+    {
+        use windows::Media::Ocr::OcrEngine;
+        let mut out = Vec::new();
+        if let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() {
+            for lang in langs {
+                let tag = lang.LanguageTag().map(|s| s.to_string()).unwrap_or_default();
+                if tag.is_empty() {
+                    continue;
+                }
+                let display_name = lang
+                    .DisplayName()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|_| tag.clone());
+                out.push(OcrLanguageInfo { tag, display_name });
+            }
+        }
+        out
+    }
+}
+
 #[tauri::command]
 pub fn run_ocr_on_png(request: Request<'_>) -> Result<OcrPageResult, String> {
+    let lang_tag = request
+        .headers()
+        .get("x-ocr-lang")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     match request.body() {
-        InvokeBody::Raw(bytes) => run_windows_ocr(bytes),
+        InvokeBody::Raw(bytes) => run_windows_ocr_with_lang(bytes, lang_tag.as_deref()),
         InvokeBody::Json(_) => Err("Expected raw PNG bytes payload".to_string()),
     }
 }
 
-#[cfg(windows)]
+#[cfg(test)]
 pub fn run_windows_ocr(png_bytes: &[u8]) -> Result<OcrPageResult, String> {
+    run_windows_ocr_with_lang(png_bytes, None)
+}
+
+#[cfg(windows)]
+pub fn run_windows_ocr_with_lang(
+    png_bytes: &[u8],
+    lang_tag: Option<&str>,
+) -> Result<OcrPageResult, String> {
     use windows::{
         core::HSTRING,
         Globalization::Language,
@@ -79,17 +127,28 @@ pub fn run_windows_ocr(png_bytes: &[u8]) -> Result<OcrPageResult, String> {
         .map_err(|e| format!("OCR pixel height failed: {}", e))?
         .max(1) as u32;
 
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-        .or_else(|_| {
-            let lang = Language::CreateLanguage(&HSTRING::from("en-US"))?;
-            OcrEngine::TryCreateFromLanguage(&lang)
-        })
-        .map_err(|e| {
+    let engine = if let Some(tag) = lang_tag {
+        let lang = Language::CreateLanguage(&HSTRING::from(tag))
+            .map_err(|e| format!("Invalid OCR language '{}': {}", tag, e))?;
+        OcrEngine::TryCreateFromLanguage(&lang).map_err(|e| {
             format!(
-                "Windows OCR engine unavailable (check Windows language pack): {}",
-                e
+                "Windows OCR language '{}' is not installed on this PC: {}",
+                tag, e
             )
-        })?;
+        })?
+    } else {
+        OcrEngine::TryCreateFromUserProfileLanguages()
+            .or_else(|_| {
+                let lang = Language::CreateLanguage(&HSTRING::from("en-US"))?;
+                OcrEngine::TryCreateFromLanguage(&lang)
+            })
+            .map_err(|e| {
+                format!(
+                    "Windows OCR engine unavailable (check Windows language pack): {}",
+                    e
+                )
+            })?
+    };
 
     let result = engine
         .RecognizeAsync(&bitmap)
@@ -165,7 +224,10 @@ pub fn run_windows_ocr(png_bytes: &[u8]) -> Result<OcrPageResult, String> {
 }
 
 #[cfg(not(windows))]
-pub fn run_windows_ocr(_png_bytes: &[u8]) -> Result<OcrPageResult, String> {
+pub fn run_windows_ocr_with_lang(
+    _png_bytes: &[u8],
+    _lang_tag: Option<&str>,
+) -> Result<OcrPageResult, String> {
     Err("Built-in offline OCR requires Windows 10/11.".to_string())
 }
 

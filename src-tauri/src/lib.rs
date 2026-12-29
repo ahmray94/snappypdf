@@ -3,6 +3,7 @@ mod fs_io;
 mod ocr;
 mod scanner;
 mod session;
+mod signing;
 mod updater;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -34,7 +35,11 @@ pub fn run() {
             explorer::get_startup_action,
             explorer::get_explorer_menu_installed,
             explorer::set_explorer_menu_installed,
+            ocr::list_ocr_languages,
             ocr::run_ocr_on_png,
+            signing::list_windows_certificates,
+            signing::sign_bytes_with_windows_cert,
+            signing::fetch_rfc3161_timestamp,
             updater::check_github_update,
             updater::download_and_install_update,
             session::save_session_manifest,

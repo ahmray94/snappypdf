@@ -30,6 +30,7 @@ export interface SignPdfOptions {
   contactInfo?: string;
   addVisibleSeal?: boolean;
   sealPageIndex?: number; // 0-based
+  tsaUrl?: string; // Optional RFC 3161 Time Stamping Authority URL
 }
 
 export interface SignatureVerifyResult {
@@ -182,24 +183,22 @@ function findSubarray(haystack: Uint8Array, needle: Uint8Array, fromIndex = 0): 
   return -1;
 }
 
-/**
- * Cryptographically signs a PDF with a PKCS#12 (.pfx/.p12) certificate using
- * standard Adobe.PPKLite / adbe.pkcs7.detached SHA-256 CMS detached signature.
- */
-export async function signPdfWithPfx(
+async function preparePdfForDetachedSigning(
   pdfBytes: Uint8Array,
-  pfxBytes: Uint8Array,
-  password: string,
+  signerMeta: { commonName: string; issuerName: string },
   opts: SignPdfOptions = {}
-): Promise<{ signedBytes: Uint8Array; signer: ParsedPfxInfo }> {
-  const parsed = parsePfxCertificate(pfxBytes, password);
+): Promise<{
+  mutable: Uint8Array;
+  contentsStart: number;
+  signedPayload: Uint8Array;
+  now: Date;
+}> {
   const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   const pages = doc.getPages();
   const targetIdx = Math.max(0, Math.min(pages.length - 1, opts.sealPageIndex ?? pages.length - 1));
   const targetPage = pages[targetIdx];
   const now = new Date();
 
-  // Optional crisp visual digital signature seal box in bottom-right corner
   let sealRect: [number, number, number, number] = [0, 0, 0, 0];
   if (opts.addVisibleSeal !== false && targetPage) {
     const { width } = targetPage.getSize();
@@ -223,14 +222,17 @@ export async function signPdfWithPfx(
     });
 
     const safe = (s: string) => s.replace(/[^\x20-\x7E]/g, "?");
-    targetPage.drawText("DIGITALLY SIGNED (PKCS#7 SHA-256)", {
-      x: x + 8,
-      y: y + boxH - 13,
-      size: 7.5,
-      font: bold,
-      color: rgb(0.08, 0.5, 0.24),
-    });
-    targetPage.drawText(safe(`Signer: ${parsed.commonName}`).slice(0, 36), {
+    targetPage.drawText(
+      opts.tsaUrl?.trim() ? "DIGITALLY SIGNED (PKCS#7 + TSA)" : "DIGITALLY SIGNED (PKCS#7 SHA-256)",
+      {
+        x: x + 8,
+        y: y + boxH - 13,
+        size: 7.5,
+        font: bold,
+        color: rgb(0.08, 0.5, 0.24),
+      }
+    );
+    targetPage.drawText(safe(`Signer: ${signerMeta.commonName}`).slice(0, 36), {
       x: x + 8,
       y: y + boxH - 25,
       size: 9,
@@ -250,7 +252,7 @@ export async function signPdfWithPfx(
       font: regular,
       color: rgb(0.32, 0.36, 0.42),
     });
-    targetPage.drawText(safe(`Issuer: ${parsed.issuerName}`).slice(0, 44), {
+    targetPage.drawText(safe(`Issuer: ${signerMeta.issuerName}`).slice(0, 44), {
       x: x + 8,
       y: y + 6,
       size: 7,
@@ -259,7 +261,6 @@ export async function signPdfWithPfx(
     });
   }
 
-  // Construct /Sig dictionary with fixed-width ByteRange & Contents placeholders
   const context = doc.context;
   const placeholderHex = "0".repeat(SIG_HEX_LEN);
 
@@ -275,7 +276,7 @@ export async function signPdfWithPfx(
     SubFilter: PDFName.of("adbe.pkcs7.detached"),
     ByteRange: byteRangeArr,
     Contents: PDFHexString.of(placeholderHex),
-    Name: PDFString.of(parsed.commonName),
+    Name: PDFString.of(signerMeta.commonName),
     M: PDFString.of(formatPdfDate(now)),
     Reason: PDFString.of(opts.reason?.trim() || "Digitally signed with SnappyPDF"),
     ...(opts.location?.trim() ? { Location: PDFString.of(opts.location.trim()) } : {}),
@@ -283,7 +284,6 @@ export async function signPdfWithPfx(
   });
   const sigDictRef = context.register(sigDict);
 
-  // Create signature Widget annotation and register inside /AcroForm
   const widgetDict = context.obj({
     Type: PDFName.of("Annot"),
     Subtype: PDFName.of("Widget"),
@@ -296,7 +296,6 @@ export async function signPdfWithPfx(
   });
   const widgetRef = context.register(widgetDict);
 
-  // Attach widget to target page's /Annots
   const existingAnnots = targetPage.node.lookup(PDFName.of("Annots"));
   if (existingAnnots instanceof PDFArray) {
     existingAnnots.push(widgetRef);
@@ -304,7 +303,6 @@ export async function signPdfWithPfx(
     targetPage.node.set(PDFName.of("Annots"), context.obj([widgetRef]));
   }
 
-  // Attach widget to catalog's /AcroForm with /SigFlags 3 (SignaturesExist | AppendOnly)
   const existingAcro = doc.catalog.lookup(PDFName.of("AcroForm"));
   if (existingAcro instanceof PDFDict) {
     existingAcro.set(PDFName.of("SigFlags"), PDFNumber.of(3));
@@ -322,11 +320,9 @@ export async function signPdfWithPfx(
     doc.catalog.set(PDFName.of("AcroForm"), context.register(acro));
   }
 
-  // Save with classic xref so ByteRange bytes are contiguous and unmodified
   const rawPdf = await doc.save({ useObjectStreams: false });
   const mutable = new Uint8Array(rawPdf);
 
-  // Locate the placeholder /Contents <0000...> and /ByteRange [...]
   const needleHex = new TextEncoder().encode(`<${placeholderHex}>`);
   const contentsStart = findSubarray(mutable, needleHex);
   if (contentsStart < 0) {
@@ -335,14 +331,13 @@ export async function signPdfWithPfx(
   const contentsEnd = contentsStart + needleHex.length;
 
   const brMarker = new TextEncoder().encode("/ByteRange");
-  // Search backwards nearby (or from start) for the /ByteRange belonging to this placeholder
   const searchStart = Math.max(0, contentsStart - 512);
   let brPos = findSubarray(mutable, brMarker, searchStart);
   if (brPos < 0) brPos = findSubarray(mutable, brMarker, 0);
   if (brPos < 0) throw new Error("Could not locate /ByteRange in PDF.");
 
-  const openBracket = mutable.indexOf(0x5b, brPos); // '['
-  const closeBracket = mutable.indexOf(0x5d, openBracket); // ']'
+  const openBracket = mutable.indexOf(0x5b, brPos);
+  const closeBracket = mutable.indexOf(0x5d, openBracket);
   if (openBracket < 0 || closeBracket < 0) {
     throw new Error("Malformed /ByteRange array in PDF.");
   }
@@ -357,10 +352,39 @@ export async function signPdfWithPfx(
   const paddedByteRange = realByteRange + " ".repeat(slotLen - realByteRange.length);
   mutable.set(new TextEncoder().encode(paddedByteRange), openBracket);
 
-  // Build exact signed byte payload: [0..contentsStart) + [contentsEnd..EOF)
   const signedPayload = new Uint8Array(contentsStart + part2Len);
   signedPayload.set(mutable.subarray(0, contentsStart), 0);
   signedPayload.set(mutable.subarray(contentsEnd), contentsStart);
+
+  return { mutable, contentsStart, signedPayload, now };
+}
+
+function injectDetachedSigHex(mutable: Uint8Array, contentsStart: number, sigHexUpper: string): Uint8Array {
+  if (sigHexUpper.length > SIG_HEX_LEN) {
+    throw new Error("Certificate chain signature exceeded reserved PDF signature buffer.");
+  }
+  const paddedSigHex = sigHexUpper + "0".repeat(SIG_HEX_LEN - sigHexUpper.length);
+  mutable.set(new TextEncoder().encode(`<${paddedSigHex}>`), contentsStart);
+  return mutable;
+}
+
+/**
+ * Cryptographically signs a PDF with a PKCS#12 (.pfx/.p12) certificate using
+ * standard Adobe.PPKLite / adbe.pkcs7.detached SHA-256 CMS detached signature
+ * (plus optional RFC 3161 trusted timestamp).
+ */
+export async function signPdfWithPfx(
+  pdfBytes: Uint8Array,
+  pfxBytes: Uint8Array,
+  password: string,
+  opts: SignPdfOptions = {}
+): Promise<{ signedBytes: Uint8Array; signer: ParsedPfxInfo; timestamped: boolean }> {
+  const parsed = parsePfxCertificate(pfxBytes, password);
+  const { mutable, contentsStart, signedPayload, now } = await preparePdfForDetachedSigning(
+    pdfBytes,
+    { commonName: parsed.commonName, issuerName: parsed.issuerName },
+    opts
+  );
 
   // Compute real detached PKCS#7 / CMS SHA-256 signature via node-forge
   const p7 = forge.pkcs7.createSignedData();
@@ -380,16 +404,93 @@ export async function signPdfWithPfx(
   });
   p7.sign({ detached: true });
 
-  const derBytes = forge.asn1.toDer(p7.toAsn1()).getBytes();
-  const sigHex = forge.util.bytesToHex(derBytes).toUpperCase();
-  if (sigHex.length > SIG_HEX_LEN) {
-    throw new Error("Certificate chain signature exceeded reserved PDF signature buffer.");
+  const p7Asn1 = p7.toAsn1();
+  let timestamped = false;
+
+  // Optional RFC 3161 Trusted Timestamp (attaches id-smime-aa-timeStampToken as unauthenticatedAttribute)
+  if (opts.tsaUrl?.trim()) {
+    try {
+      const topVal = Array.isArray(p7Asn1.value) ? (p7Asn1.value as forge.asn1.Asn1[]) : undefined;
+      const contentWrapper = topVal?.[1];
+      const contentSeq =
+        contentWrapper && Array.isArray(contentWrapper.value)
+          ? (contentWrapper.value[0] as forge.asn1.Asn1 | undefined)
+          : undefined;
+      const signerInfos =
+        contentSeq && Array.isArray(contentSeq.value)
+          ? (contentSeq.value as forge.asn1.Asn1[])
+          : undefined;
+      const signerInfosSet = signerInfos?.[signerInfos.length - 1];
+      const firstSignerInfo =
+        signerInfosSet && Array.isArray(signerInfosSet.value)
+          ? (signerInfosSet.value[0] as forge.asn1.Asn1 | undefined)
+          : undefined;
+      const siFields =
+        firstSignerInfo && Array.isArray(firstSignerInfo.value)
+          ? (firstSignerInfo.value as forge.asn1.Asn1[])
+          : undefined;
+      // Find the encryptedDigest OCTET STRING inside SignerInfo
+      const sigOctet = siFields
+        ? [...siFields].reverse().find((n) => n.type === forge.asn1.Type.OCTETSTRING)
+        : undefined;
+
+      if (sigOctet && typeof sigOctet.value === "string" && siFields) {
+        const md = forge.md.sha256.create();
+        md.update(sigOctet.value, "raw");
+        const digestHex = md.digest().toHex();
+        const { fetchRfc3161Timestamp } = await import("./tauriBridge");
+        const tokenDerHex = await fetchRfc3161Timestamp(opts.tsaUrl.trim(), digestHex);
+        const tokenAsn1 = forge.asn1.fromDer(forge.util.hexToBytes(tokenDerHex));
+
+        // UnauthenticatedAttributes [1] IMPLICIT SET OF Attribute { OID 1.2.840.113549.1.9.16.2.14, SET { TimeStampToken } }
+        const tsAttr = forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SEQUENCE, true, [
+          forge.asn1.create(
+            forge.asn1.Class.UNIVERSAL,
+            forge.asn1.Type.OID,
+            false,
+            forge.asn1.oidToDer("1.2.840.113549.1.9.16.2.14").getBytes()
+          ),
+          forge.asn1.create(forge.asn1.Class.UNIVERSAL, forge.asn1.Type.SET, true, [tokenAsn1]),
+        ]);
+        const unauthAttrs = forge.asn1.create(forge.asn1.Class.CONTEXT_SPECIFIC, 1, true, [tsAttr]);
+        siFields.push(unauthAttrs);
+        timestamped = true;
+      }
+    } catch {
+      // Keep signature valid even if TSA endpoint is unreachable
+    }
   }
 
-  const paddedSigHex = sigHex + "0".repeat(SIG_HEX_LEN - sigHex.length);
-  mutable.set(new TextEncoder().encode(`<${paddedSigHex}>`), contentsStart);
+  const derBytes = forge.asn1.toDer(p7Asn1).getBytes();
+  const sigHex = forge.util.bytesToHex(derBytes).toUpperCase();
+  return {
+    signedBytes: injectDetachedSigHex(mutable, contentsStart, sigHex),
+    signer: parsed,
+    timestamped,
+  };
+}
 
-  return { signedBytes: mutable, signer: parsed };
+/**
+ * Cryptographically signs a PDF using a certificate in the Windows Personal Certificate Store
+ * (including hardware tokens / smart cards) via native Win32 CryptoAPI `CryptSignMessage`.
+ */
+export async function signPdfWithWindowsCert(
+  pdfBytes: Uint8Array,
+  cert: { thumbprint: string; subject_name: string; issuer_name: string },
+  opts: SignPdfOptions = {}
+): Promise<{ signedBytes: Uint8Array; signerName: string }> {
+  const { mutable, contentsStart, signedPayload } = await preparePdfForDetachedSigning(
+    pdfBytes,
+    { commonName: cert.subject_name, issuerName: cert.issuer_name },
+    opts
+  );
+
+  const { signBytesWithWindowsCert } = await import("./tauriBridge");
+  const sigHex = await signBytesWithWindowsCert(cert.thumbprint, signedPayload);
+  return {
+    signedBytes: injectDetachedSigHex(mutable, contentsStart, sigHex.toUpperCase()),
+    signerName: cert.subject_name,
+  };
 }
 
 /**

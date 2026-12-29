@@ -1,34 +1,71 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Check, Droplets, Image as ImageIcon, Lock, Minimize, Scissors, X } from "lucide-react";
-import { PageNumberConfig, PageNumberPosition, WatermarkConfig } from "../types/document";
+import {
+  BatesNumberConfig,
+  PageNumberConfig,
+  PageNumberPosition,
+  WatermarkConfig,
+} from "../types/document";
 import { parsePageRanges } from "../utils/pdfExport";
+import { formatBatesNumber } from "../utils/pdfBookmarksAndBates";
+import { PdfSpaceAudit, auditPdfSpace } from "../utils/pdfOptimizeAndArchive";
 
-/* ---------- Compress PDF Modal ---------- */
-export type CompressPreset = "small" | "balanced" | "high";
+/* ---------- Compress & Optimize PDF Modal ---------- */
+export type CompressPreset = "lossless" | "small" | "balanced" | "high";
+
+function fmtKb(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 export const CompressPdfModal: React.FC<{
+  currentBytes: Uint8Array;
   currentBytesLength: number;
   busy: boolean;
   progressText?: string;
   onClose: () => void;
   onCompress: (preset: CompressPreset) => void;
-}> = ({ currentBytesLength, busy, progressText, onClose, onCompress }) => {
-  const [preset, setPreset] = useState<CompressPreset>("balanced");
-  const sizeMb = (currentBytesLength / (1024 * 1024)).toFixed(2);
+}> = ({ currentBytes, currentBytesLength, busy, progressText, onClose, onCompress }) => {
+  const [preset, setPreset] = useState<CompressPreset>("lossless");
+  const [audit, setAudit] = useState<PdfSpaceAudit | null>(null);
+  const sizeMb = fmtKb(currentBytesLength);
+
+  useEffect(() => {
+    let alive = true;
+    auditPdfSpace(currentBytes)
+      .then((res) => {
+        if (alive) setAudit(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [currentBytes]);
 
   const options: Array<{ id: CompressPreset; title: string; desc: string }> = [
+    {
+      id: "lossless",
+      title: "Lossless Optimize (Keep Crisp Vector Text)",
+      desc: "Prunes unused objects, edit history & compresses object streams with zero quality loss",
+    },
     { id: "small", title: "Email / Smallest", desc: "110 DPI • Best for shrinking huge scanned PDFs & faxes for email" },
-    { id: "balanced", title: "Balanced (Recommended)", desc: "150 DPI • Sharp readability with big file-size savings" },
+    { id: "balanced", title: "Balanced", desc: "150 DPI • Sharp readability with big file-size savings" },
     { id: "high", title: "High Quality", desc: "200 DPI • Crisp print quality with moderate compression" },
   ];
 
+  const totalForBar = Math.max(1, audit?.totalBytes || 1);
+  const imgPct = audit ? Math.round((audit.imagesBytes / totalForBar) * 100) : 0;
+  const fontPct = audit ? Math.round((audit.fontsBytes / totalForBar) * 100) : 0;
+  const streamPct = audit ? Math.round((audit.contentStreamsBytes / totalForBar) * 100) : 0;
+  const otherPct = Math.max(0, 100 - imgPct - fontPct - streamPct);
+
   return (
     <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
-      <div className="modal-card" style={{ width: 460 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card" style={{ width: 490 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Minimize size={17} color="var(--accent)" />
-            <h3 style={{ fontSize: 16, fontWeight: 700 }}>Compress PDF</h3>
+            <h3 style={{ fontSize: 16, fontWeight: 700 }}>Optimize &amp; Compress PDF</h3>
           </div>
           <button className="mini-icon-btn" onClick={onClose} disabled={busy}>
             <X size={16} />
@@ -36,8 +73,54 @@ export const CompressPdfModal: React.FC<{
         </div>
 
         <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-          Current document size: <strong>{sizeMb} MB</strong>
+          Current document size: <strong>{sizeMb}</strong>
+          {audit && (
+            <span>
+              {" "}
+              • {audit.pageCount} page{audit.pageCount === 1 ? "" : "s"} • {audit.imageCount} image
+              {audit.imageCount === 1 ? "" : "s"} • {audit.objectCount} objects
+            </span>
+          )}
         </div>
+
+        {/* Live Space Usage Audit Bar */}
+        {audit && (
+          <div
+            style={{
+              padding: "9px 11px",
+              borderRadius: 9,
+              border: "1px solid var(--border)",
+              background: "var(--bg-subtle)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+            }}
+          >
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)" }}>
+              Space Usage Audit
+            </div>
+            <div
+              style={{
+                height: 8,
+                borderRadius: 99,
+                overflow: "hidden",
+                display: "flex",
+                background: "var(--border)",
+              }}
+            >
+              {imgPct > 0 && <div style={{ width: `${imgPct}%`, background: "#2563eb" }} title={`Images: ${imgPct}%`} />}
+              {fontPct > 0 && <div style={{ width: `${fontPct}%`, background: "#16a34a" }} title={`Fonts: ${fontPct}%`} />}
+              {streamPct > 0 && <div style={{ width: `${streamPct}%`, background: "#f59e0b" }} title={`Content: ${streamPct}%`} />}
+              {otherPct > 0 && <div style={{ width: `${otherPct}%`, background: "#94a3b8" }} title={`Metadata/Structure: ${otherPct}%`} />}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 10, fontSize: 11, color: "var(--text-secondary)" }}>
+              <span><strong style={{ color: "#2563eb" }}>■</strong> Images {fmtKb(audit.imagesBytes)} ({imgPct}%)</span>
+              <span><strong style={{ color: "#16a34a" }}>■</strong> Fonts {fmtKb(audit.fontsBytes)} ({fontPct}%)</span>
+              <span><strong style={{ color: "#f59e0b" }}>■</strong> Content {fmtKb(audit.contentStreamsBytes)} ({streamPct}%)</span>
+              <span><strong style={{ color: "#94a3b8" }}>■</strong> Other {fmtKb(audit.otherBytes)} ({otherPct}%)</span>
+            </div>
+          </div>
+        )}
 
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {options.map((opt) => (
@@ -196,23 +279,29 @@ export const ProtectPdfModal: React.FC<{
   );
 };
 
-/* ---------- Watermark & Page Numbers Modal ---------- */
+/* ---------- Watermark, Page Numbers & Bates Numbering Modal ---------- */
 export const WatermarkPageNumModal: React.FC<{
   watermark: WatermarkConfig;
   pageNumbers: PageNumberConfig;
+  batesNumbers: BatesNumberConfig;
   onClose: () => void;
-  onApply: (wm: WatermarkConfig, pn: PageNumberConfig) => void;
-}> = ({ watermark, pageNumbers, onClose, onApply }) => {
+  onApply: (wm: WatermarkConfig, pn: PageNumberConfig, bates: BatesNumberConfig) => void;
+}> = ({ watermark, pageNumbers, batesNumbers, onClose, onApply }) => {
   const [wm, setWm] = useState<WatermarkConfig>({ ...watermark });
   const [pn, setPn] = useState<PageNumberConfig>({ ...pageNumbers });
+  const [bates, setBates] = useState<BatesNumberConfig>({ ...batesNumbers });
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" style={{ width: 510 }} onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card"
+        style={{ width: 530, maxHeight: "88vh", overflowY: "auto" }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Droplets size={17} color="var(--accent)" />
-            <h3 style={{ fontSize: 16, fontWeight: 700 }}>Watermark &amp; Page Numbers</h3>
+            <h3 style={{ fontSize: 16, fontWeight: 700 }}>Watermark, Page &amp; Bates Numbers</h3>
           </div>
           <button className="mini-icon-btn" onClick={onClose}>
             <X size={16} />
@@ -400,11 +489,159 @@ export const WatermarkPageNumModal: React.FC<{
           )}
         </div>
 
+        {/* Bates Numbering Section */}
+        <div
+          style={{
+            padding: 12,
+            borderRadius: 10,
+            border: "1px solid var(--border)",
+            background: "var(--bg-subtle)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 13.5, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={bates.enabled}
+                onChange={(e) => setBates((b) => ({ ...b, enabled: e.target.checked }))}
+              />
+              Add Sequential Bates Numbering (Legal / Exhibit)
+            </label>
+            {bates.enabled && (
+              <span
+                style={{
+                  fontSize: 11,
+                  fontFamily: "monospace",
+                  fontWeight: 700,
+                  padding: "2px 7px",
+                  borderRadius: 5,
+                  background: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
+              >
+                {formatBatesNumber(bates, bates.skipFirstPage ? 1 : 0)} →{" "}
+                {formatBatesNumber(bates, bates.skipFirstPage ? 2 : 1)}
+              </span>
+            )}
+          </div>
+
+          {bates.enabled && (
+            <>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <input
+                  type="text"
+                  placeholder="Prefix (e.g. EXH-)"
+                  value={bates.prefix}
+                  onChange={(e) => setBates((b) => ({ ...b, prefix: e.target.value }))}
+                  style={{
+                    flex: 1,
+                    minWidth: 110,
+                    height: 28,
+                    borderRadius: 6,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg-surface)",
+                    padding: "0 8px",
+                    fontSize: 12,
+                    outline: "none",
+                    userSelect: "text",
+                  }}
+                />
+                <input
+                  type="text"
+                  placeholder="Suffix (optional)"
+                  value={bates.suffix}
+                  onChange={(e) => setBates((b) => ({ ...b, suffix: e.target.value }))}
+                  style={{
+                    flex: 1,
+                    minWidth: 110,
+                    height: 28,
+                    borderRadius: 6,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg-surface)",
+                    padding: "0 8px",
+                    fontSize: 12,
+                    outline: "none",
+                    userSelect: "text",
+                  }}
+                />
+                <select
+                  value={bates.position}
+                  onChange={(e) =>
+                    setBates((b) => ({ ...b, position: e.target.value as PageNumberPosition }))
+                  }
+                  className="subbar-select"
+                >
+                  <option value="bottom-right">Bottom Right</option>
+                  <option value="bottom-left">Bottom Left</option>
+                  <option value="bottom-center">Bottom Center</option>
+                  <option value="top-right">Top Right</option>
+                  <option value="top-center">Top Center</option>
+                </select>
+              </div>
+              <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12, alignItems: "center" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  Start #
+                  <input
+                    type="number"
+                    min={0}
+                    value={bates.startNumber}
+                    onChange={(e) =>
+                      setBates((b) => ({ ...b, startNumber: Math.max(0, Number(e.target.value)) }))
+                    }
+                    style={{
+                      width: 60,
+                      height: 24,
+                      borderRadius: 5,
+                      border: "1px solid var(--border)",
+                      background: "var(--bg-surface)",
+                      padding: "0 6px",
+                    }}
+                  />
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  Digits
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={bates.digits}
+                    onChange={(e) =>
+                      setBates((b) => ({
+                        ...b,
+                        digits: Math.max(1, Math.min(10, Number(e.target.value))),
+                      }))
+                    }
+                    style={{
+                      width: 48,
+                      height: 24,
+                      borderRadius: 5,
+                      border: "1px solid var(--border)",
+                      background: "var(--bg-surface)",
+                      padding: "0 6px",
+                    }}
+                  />
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={bates.skipFirstPage}
+                    onChange={(e) => setBates((b) => ({ ...b, skipFirstPage: e.target.checked }))}
+                  />
+                  Skip Page 1
+                </label>
+              </div>
+            </>
+          )}
+        </div>
+
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button className="icon-btn" onClick={onClose}>
             Cancel
           </button>
-          <button className="icon-btn primary" onClick={() => onApply(wm, pn)}>
+          <button className="icon-btn primary" onClick={() => onApply(wm, pn, bates)}>
             <Check size={15} /> Apply to Document
           </button>
         </div>

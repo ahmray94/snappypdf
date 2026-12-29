@@ -12,6 +12,7 @@ import React, {
 import { createPortal } from "react-dom";
 import { pdfjsLib } from "../utils/pdfjsInit";
 import {
+  Archive,
   BookOpen,
   Check,
   CheckSquare,
@@ -22,11 +23,13 @@ import {
   Columns2,
   CopyPlus,
   Droplets,
+  EyeOff,
   FileDiff,
   FilePlus2,
   FileSpreadsheet,
   FileText,
   Files,
+  FormInput,
   Image as ImageIcon,
   Lock,
   Magnet,
@@ -35,6 +38,7 @@ import {
   Minimize2,
   MoreHorizontal,
   PanelLeft,
+  Plus,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -56,7 +60,11 @@ import {
 } from "lucide-react";
 import {
   Annotation,
+  BatesNumberConfig,
+  CustomFormFieldSpec,
+  CustomFormFieldType,
   DocumentTab,
+  OcrLanguageInfo,
   OcrLineResult,
   PageNumberConfig,
   PageSpec,
@@ -68,8 +76,10 @@ import {
   ToolStyle,
   ToolType,
   WatermarkConfig,
+  WinCertInfo,
 } from "../types/document";
 import { AnnotationLayer } from "./AnnotationLayer";
+import { FormDesignerOverlay } from "./FormDesignerOverlay";
 import { FloatingToolbar } from "./FloatingToolbar";
 import {
   StampModal,
@@ -92,8 +102,23 @@ import {
 import { encryptPdfBytes } from "../utils/pdfSecurity";
 import type { SignatureVerifyResult } from "../utils/pdfDigitalSign";
 import {
+  PatternSearchOptions,
+  RedactionMatch,
+  findPatternMatchesOnPage,
+  redactionMatchesToAnnotations,
+} from "../utils/patternRedact";
+import { FORM_FIELD_TYPE_LABELS } from "../utils/pdfFormBuilder";
+import {
+  createTableOfContentsPdfBytes,
+  formatBatesNumber,
+  shiftOutlinePageIndices,
+} from "../utils/pdfBookmarksAndBates";
+import { exportPdfA2bBytes, losslessOptimizePdfBytes } from "../utils/pdfOptimizeAndArchive";
+import {
   canvasToPngBytes,
   detectDocKind,
+  isTauriEnv,
+  listOcrLanguages,
   pickFolder,
   pickOpenFiles,
   pickSaveFile,
@@ -150,8 +175,12 @@ const SplitPdfModal = lazy(() =>
 const WatermarkPageNumModal = lazy(() =>
   import("./PdfToolsModals").then((m) => ({ default: m.WatermarkPageNumModal }))
 );
+const SmartRedactModal = lazy(() =>
+  import("./SmartRedactModal").then((m) => ({ default: m.SmartRedactModal }))
+);
 
 const EMPTY_ANNOTATIONS: Annotation[] = [];
+const EMPTY_CUSTOM_FIELDS: CustomFormFieldSpec[] = [];
 
 /** Fast ASCII scan for `/ByteRange` so node-forge is only loaded on actually signed PDFs. */
 function hasPdfByteRange(bytes: Uint8Array): boolean {
@@ -246,6 +275,18 @@ const DEFAULT_PAGE_NUMBERS: PageNumberConfig = {
   color: "#4b5563",
 };
 
+const DEFAULT_BATES_NUMBERS: BatesNumberConfig = {
+  enabled: false,
+  prefix: "EXH-",
+  suffix: "",
+  startNumber: 1,
+  digits: 5,
+  position: "bottom-right",
+  skipFirstPage: false,
+  fontSize: 10,
+  color: "#1e293b",
+};
+
 async function resolveOutlineItems(
   proxy: pdfjsLib.PDFDocumentProxy,
   rawItems: unknown[]
@@ -291,6 +332,15 @@ interface PdfPageCardProps {
   style: ToolStyle;
   watermark: WatermarkConfig;
   pageNumbers: PageNumberConfig;
+  batesNumbers: BatesNumberConfig;
+  formDesignerActive: boolean;
+  formPlaceType: CustomFormFieldType | null;
+  customFormFields: CustomFormFieldSpec[];
+  selectedFormFieldId: string | null;
+  onSelectFormField: (id: string | null) => void;
+  onPlaceFormField: (spec: CustomFormFieldSpec) => void;
+  onUpdateFormField: (id: string, patch: Partial<CustomFormFieldSpec>) => void;
+  onDeleteFormField: (id: string) => void;
   annotations: Annotation[];
   selectedId: string | null;
   forceEditId: string | null;
@@ -323,6 +373,15 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
     style,
     watermark,
     pageNumbers,
+    batesNumbers,
+    formDesignerActive,
+    formPlaceType,
+    customFormFields,
+    selectedFormFieldId,
+    onSelectFormField,
+    onPlaceFormField,
+    onUpdateFormField,
+    onDeleteFormField,
     annotations,
     selectedId,
     forceEditId,
@@ -727,6 +786,37 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
           onChangeValue={onFormValueChange}
         />
 
+        {/* Live non-destructive Bates Number preview */}
+        {batesNumbers.enabled && !(batesNumbers.skipFirstPage && index === 0) && (() => {
+          const text = formatBatesNumber(batesNumbers, index);
+          const isTop = batesNumbers.position.startsWith("top");
+          const align = batesNumbers.position.endsWith("left")
+            ? "flex-start"
+            : batesNumbers.position.endsWith("right")
+            ? "flex-end"
+            : "center";
+          return (
+            <div
+              style={{
+                position: "absolute",
+                left: 28 * scale,
+                right: 28 * scale,
+                [isTop ? "top" : "bottom"]: 14 * scale,
+                display: "flex",
+                justifyContent: align,
+                pointerEvents: "none",
+                zIndex: 4,
+                fontFamily: "monospace",
+                fontWeight: 700,
+                fontSize: Math.max(8, batesNumbers.fontSize * scale),
+                color: batesNumbers.color,
+              }}
+            >
+              {text}
+            </div>
+          );
+        })()}
+
         <AnnotationLayer
           pageId={spec.id}
           width={dims.w}
@@ -747,6 +837,18 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
           onUpdate={onUpdate}
           onDelete={onDelete}
           onSwitchTool={onSwitchTool}
+        />
+
+        <FormDesignerOverlay
+          pageId={spec.id}
+          active={formDesignerActive}
+          placementType={formPlaceType}
+          fields={customFormFields}
+          selectedFieldId={selectedFormFieldId}
+          onSelectField={onSelectFormField}
+          onPlaceField={onPlaceFormField}
+          onUpdateField={onUpdateFormField}
+          onDeleteField={onDeleteFormField}
         />
       </div>
     );
@@ -884,6 +986,23 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [sidebarTab, setSidebarTab] = useState<"pages" | "review" | "outline">("pages");
     const [reviewFilter, setReviewFilter] = useState<"all" | ReviewItemStatus>("all");
     const [outlineNodes, setOutlineNodes] = useState<PdfOutlineNode[]>([]);
+    const [outlinesModified, setOutlinesModified] = useState(false);
+    const [showSmartRedactModal, setShowSmartRedactModal] = useState(false);
+    const [formDesignerActive, setFormDesignerActive] = useState(false);
+    const [formPlaceType, setFormPlaceType] = useState<CustomFormFieldType>("text");
+    const [customFormFields, setCustomFormFields] = useState<CustomFormFieldSpec[]>([]);
+    const [selectedFormFieldId, setSelectedFormFieldId] = useState<string | null>(null);
+    const [batesNumbers, setBatesNumbers] = useState<BatesNumberConfig>(DEFAULT_BATES_NUMBERS);
+    const [ocrLanguages, setOcrLanguages] = useState<OcrLanguageInfo[]>([]);
+    const [selectedOcrLang, setSelectedOcrLang] = useState<string>("");
+
+    useEffect(() => {
+      if (!isTauriEnv()) return;
+      listOcrLanguages().then((langs) => {
+        setOcrLanguages(langs);
+        if (langs.length > 0) setSelectedOcrLang(langs[0].tag);
+      });
+    }, []);
     const [showToolsMenu, setShowToolsMenu] = useState(false);
     const toolsBtnRef = useRef<HTMLButtonElement>(null);
     const [toolsMenuPos, setToolsMenuPos] = useState<{ top: number; left: number } | null>(null);
@@ -1297,7 +1416,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           const spec = targets[i];
           const canvas = await renderPageForOcr(spec);
           const pngBytes = await canvasToPngBytes(canvas);
-          const res = await runOcrOnPngBytes(pngBytes);
+          const res = await runOcrOnPngBytes(pngBytes, selectedOcrLang || undefined);
           nextLayers[spec.id] = res.lines;
           totalLines += res.lines.length;
           if (targets.length > 1) {
@@ -1349,10 +1468,6 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       if (compressBusy || pages.length === 0) return;
       setCompressBusy(true);
       try {
-        const targetDpi = preset === "small" ? 110 : preset === "balanced" ? 150 : 200;
-        const jpegQ = preset === "small" ? 0.62 : preset === "balanced" ? 0.76 : 0.86;
-        const renderScale = targetDpi / 72;
-
         // First produce current edited PDF bytes so annotations/watermarks/forms are included
         setCompressProgress("Preparing document...");
         const editedBytes = await buildEditedPdfBytes(
@@ -1360,48 +1475,68 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           pages,
           annotations,
           formValues,
-          true,
+          preset !== "lossless",
           ocrLayersByPage,
           watermark,
           pageNumbers,
-          { unlockedProxies: proxiesRef.current }
+          {
+            unlockedProxies: proxiesRef.current,
+            batesNumbers,
+            customFormFields,
+            outlines: outlineNodes,
+            outlinesModified,
+          }
         );
-        const tempProxy = await pdfjsLib.getDocument({ data: editedBytes.slice() }).promise;
+
         let compressedBytes: Uint8Array;
-        try {
-          compressedBytes = await streamCompressPdfToBytes(
-            tempProxy.numPages,
-            async (i) => {
-              setCompressProgress(`Compressing page ${i + 1} of ${tempProxy.numPages}...`);
-              const page = await tempProxy.getPage(i + 1);
-              const baseVp = page.getViewport({ scale: 1 });
-              const vp = page.getViewport({ scale: renderScale });
-              const c = document.createElement("canvas");
-              c.width = Math.round(vp.width);
-              c.height = Math.round(vp.height);
-              const ctx = c.getContext("2d")!;
-              ctx.fillStyle = "#ffffff";
-              ctx.fillRect(0, 0, c.width, c.height);
-              await page.render({ canvasContext: ctx, viewport: vp }).promise;
-              return {
-                canvas: c,
-                pageWidthPt: baseVp.width,
-                pageHeightPt: baseVp.height,
-                ocrLines: pages[i] ? ocrLayersByPage[pages[i].id] : undefined,
-              };
-            },
-            jpegQ
-          );
-        } finally {
-          await tempProxy.destroy().catch(() => {});
+        if (preset === "lossless") {
+          setCompressProgress("Optimizing object streams & pruning unused data (keeping vector text)...");
+          compressedBytes = await losslessOptimizePdfBytes(editedBytes);
+        } else {
+          const targetDpi = preset === "small" ? 110 : preset === "balanced" ? 150 : 200;
+          const jpegQ = preset === "small" ? 0.62 : preset === "balanced" ? 0.76 : 0.86;
+          const renderScale = targetDpi / 72;
+          const tempProxy = await pdfjsLib.getDocument({ data: editedBytes.slice() }).promise;
+          try {
+            compressedBytes = await streamCompressPdfToBytes(
+              tempProxy.numPages,
+              async (i) => {
+                setCompressProgress(`Compressing page ${i + 1} of ${tempProxy.numPages}...`);
+                const page = await tempProxy.getPage(i + 1);
+                const baseVp = page.getViewport({ scale: 1 });
+                const vp = page.getViewport({ scale: renderScale });
+                const c = document.createElement("canvas");
+                c.width = Math.round(vp.width);
+                c.height = Math.round(vp.height);
+                const ctx = c.getContext("2d")!;
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(0, 0, c.width, c.height);
+                await page.render({ canvasContext: ctx, viewport: vp }).promise;
+                return {
+                  canvas: c,
+                  pageWidthPt: baseVp.width,
+                  pageHeightPt: baseVp.height,
+                  ocrLines: pages[i] ? ocrLayersByPage[pages[i].id] : undefined,
+                };
+              },
+              jpegQ
+            );
+          } finally {
+            await tempProxy.destroy().catch(() => {});
+          }
         }
         const origMb = (tab.bytes.length / (1024 * 1024)).toFixed(2);
         const newMb = (compressedBytes.length / (1024 * 1024)).toFixed(2);
         const pct = Math.max(0, Math.round((1 - compressedBytes.length / Math.max(tab.bytes.length, 1)) * 100));
         const base = tab.title.replace(/\.pdf$/i, "");
-        onOpenNewPdfTab(`${base}_compressed.pdf`, compressedBytes);
+        onOpenNewPdfTab(
+          `${base}_${preset === "lossless" ? "optimized" : "compressed"}.pdf`,
+          compressedBytes
+        );
         setShowCompressModal(false);
-        onNotify(`Compressed PDF: ${origMb} MB → ${newMb} MB (${pct}% smaller)`);
+        onNotify(
+          `${preset === "lossless" ? "Losslessly optimized" : "Compressed"} PDF: ${origMb} MB → ${newMb} MB (${pct}% smaller)`
+        );
       } catch (err) {
         onNotify(`Compression failed: ${String(err)}`);
       } finally {
@@ -1470,9 +1605,225 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       }
     };
 
+    const handleExportPdfA = async () => {
+      try {
+        const base = tab.title.replace(/\.pdf$/i, "");
+        const targetPath = await pickSaveFile(`${base}_PDFA.pdf`, ["pdf"], "PDF/A-2b Archival PDF");
+        if (!targetPath) return;
+        const editedBytes = await buildEditedPdfBytes(
+          sources,
+          pages,
+          annotations,
+          formValues,
+          true,
+          ocrLayersByPage,
+          watermark,
+          pageNumbers,
+          {
+            unlockedProxies: proxiesRef.current,
+            batesNumbers,
+            customFormFields,
+            outlines: outlineNodes,
+            outlinesModified,
+          }
+        );
+        const pdfaBytes = await exportPdfA2bBytes(editedBytes, { title: base });
+        await writeFileBytes(targetPath, pdfaBytes);
+        const savedName = targetPath.split(/[/\\]/).pop() || `${base}_PDFA.pdf`;
+        onNotify(`Exported archival PDF/A-2b: ${savedName}`);
+      } catch (err) {
+        onNotify(`PDF/A export failed: ${String(err)}`);
+      }
+    };
+
+    const handleScanSmartRedact = async (options: PatternSearchOptions): Promise<RedactionMatch[]> => {
+      const allMatches: RedactionMatch[] = [];
+      for (let i = 0; i < pages.length; i++) {
+        const spec = pages[i];
+        const proxy = proxiesRef.current.get(spec.sourceId);
+        let spans: Array<PdfTextSpan | OcrLineResult> = [];
+        if (proxy && spec.sourceId !== "blank" && spec.sourcePageIndex >= 0) {
+          try {
+            const pdfPage = await proxy.getPage(spec.sourcePageIndex + 1);
+            const vp = pdfPage.getViewport({ scale: 1, rotation: (pdfPage.rotate + spec.rotation) % 360 });
+            const tc = await pdfPage.getTextContent();
+            for (const rawItem of tc.items) {
+              const it = rawItem as { str?: string; transform?: number[]; width?: number; height?: number };
+              if (!it.str || !it.transform) continue;
+              const tx = pdfjsLib.Util.transform(vp.transform, it.transform);
+              const fontH = Math.hypot(tx[2], tx[3]) || it.height || 10;
+              const wPx = (it.width || it.str.length * fontH * 0.5) * 1;
+              spans.push({
+                text: it.str,
+                x: Math.max(0, Math.min(1, tx[4] / vp.width)),
+                y: Math.max(0, Math.min(1, (tx[5] - fontH * 0.85) / vp.height)),
+                width: Math.max(0.005, Math.min(1, wPx / vp.width)),
+                height: Math.max(0.008, Math.min(0.2, (fontH * 1.15) / vp.height)),
+                fontSize: fontH,
+              });
+            }
+          } catch {
+            // Fall through to OCR lines if present
+          }
+        }
+        const ocr = ocrLayersByPage[spec.id];
+        if (ocr && ocr.length > 0 && spans.length === 0) {
+          spans = ocr;
+        }
+        allMatches.push(...findPatternMatchesOnPage(spec.id, i + 1, spans, options));
+      }
+      return allMatches;
+    };
+
+    const handleApplySmartRedact = (selected: RedactionMatch[]) => {
+      if (selected.length === 0) return;
+      pushHistory();
+      const newAnns = redactionMatchesToAnnotations(selected);
+      setAnnotations((prev) => [...prev, ...newAnns]);
+      onMarkDirty(true);
+      onNotify(
+        `Marked ${selected.length} match${selected.length === 1 ? "" : "es"} for permanent redaction. Save PDF to burn out permanently.`
+      );
+    };
+
+    const addBookmarkForCurrentPage = () => {
+      const idx = Math.max(0, pages.findIndex((p) => p.id === activePageId));
+      const label = window.prompt("Bookmark title:", `Section ${outlineNodes.length + 1} (Page ${idx + 1})`);
+      if (!label || !label.trim()) return;
+      setOutlineNodes((prev) => [...prev, { title: label.trim(), pageIndex: idx, items: [] }]);
+      setOutlinesModified(true);
+      onMarkDirty(true);
+    };
+
+    const renameBookmarkAt = (idx: number) => {
+      const cur = outlineNodes[idx];
+      if (!cur) return;
+      const next = window.prompt("Rename bookmark:", cur.title);
+      if (!next || !next.trim()) return;
+      setOutlineNodes((prev) => prev.map((n, i) => (i === idx ? { ...n, title: next.trim() } : n)));
+      setOutlinesModified(true);
+      onMarkDirty(true);
+    };
+
+    const moveBookmarkAt = (idx: number, delta: number) => {
+      const target = idx + delta;
+      if (target < 0 || target >= outlineNodes.length) return;
+      setOutlineNodes((prev) => {
+        const copy = [...prev];
+        const [moved] = copy.splice(idx, 1);
+        copy.splice(target, 0, moved);
+        return copy;
+      });
+      setOutlinesModified(true);
+      onMarkDirty(true);
+    };
+
+    const deleteBookmarkAt = (idx: number) => {
+      setOutlineNodes((prev) => prev.filter((_, i) => i !== idx));
+      setOutlinesModified(true);
+      onMarkDirty(true);
+    };
+
+    const handleGenerateTocFromOutlines = async () => {
+      if (outlineNodes.length === 0) {
+        onNotify("Add at least one bookmark first to generate a Table of Contents page.");
+        return;
+      }
+      try {
+        const { tocBytes, tocPageCount } = await createTableOfContentsPdfBytes(
+          outlineNodes,
+          `${tab.title.replace(/\.pdf$/i, "")} — Table of Contents`
+        );
+        const tocSourceId = `toc-${Date.now()}`;
+        const tocProxy = await pdfjsLib.getDocument({ data: tocBytes.slice() }).promise;
+        setSources((prev) => new Map(prev).set(tocSourceId, tocBytes));
+        setProxies((prev) => new Map(prev).set(tocSourceId, tocProxy));
+
+        const tocSpecs: PageSpec[] = [];
+        for (let i = 0; i < tocPageCount; i++) {
+          tocSpecs.push({
+            id: `p-${tocSourceId}-${i}`,
+            sourceId: tocSourceId,
+            sourcePageIndex: i,
+            rotation: 0,
+            width: 612,
+            height: 792,
+          });
+        }
+        pushHistory();
+        setPages((prev) => [...tocSpecs, ...prev]);
+        setOutlineNodes((prev) => shiftOutlinePageIndices(prev, tocPageCount));
+        setOutlinesModified(true);
+        setActivePageId(tocSpecs[0].id);
+        onMarkDirty(true);
+        onNotify(`Inserted ${tocPageCount}-page Table of Contents at Page 1!`);
+      } catch (err) {
+        onNotify(`Could not generate Table of Contents: ${String(err)}`);
+      }
+    };
+
     const handleDigitalSignPdf = async (
       pfxBytes: Uint8Array,
       password: string,
+      opts: {
+        reason: string;
+        location: string;
+        addVisibleSeal: boolean;
+        sealPageIndex: number;
+        tsaUrl?: string;
+      }
+    ) => {
+      if (digitalSignBusy) return;
+      setDigitalSignBusy(true);
+      try {
+        const base = tab.title.replace(/\.pdf$/i, "");
+        const targetPath = await pickSaveFile(`${base}_signed.pdf`, ["pdf"], "Digitally Signed PDF");
+        if (!targetPath) {
+          setDigitalSignBusy(false);
+          return;
+        }
+        const editedBytes = await buildEditedPdfBytes(
+          sources,
+          pages,
+          annotations,
+          formValues,
+          true,
+          ocrLayersByPage,
+          watermark,
+          pageNumbers,
+          {
+            unlockedProxies: proxiesRef.current,
+            batesNumbers,
+            customFormFields,
+            outlines: outlineNodes,
+            outlinesModified,
+          }
+        );
+        const { signPdfWithPfx } = await import("../utils/pdfDigitalSign");
+        const { signedBytes, signer, timestamped } = await signPdfWithPfx(
+          editedBytes,
+          pfxBytes,
+          password,
+          opts
+        );
+        await writeFileBytes(targetPath, signedBytes);
+        const savedName = targetPath.split(/[/\\]/).pop() || `${base}_signed.pdf`;
+        setShowDigitalSignModal(false);
+        onOpenNewPdfTab(savedName, signedBytes);
+        onNotify(
+          `Cryptographically signed by ${signer.commonName}${
+            timestamped ? " (RFC 3161 timestamped)" : ""
+          } & saved as ${savedName}`
+        );
+      } catch (err) {
+        onNotify(`Digital signing failed: ${String(err)}`);
+      } finally {
+        setDigitalSignBusy(false);
+      }
+    };
+
+    const handleDigitalSignWithWindowsCert = async (
+      cert: WinCertInfo,
       opts: { reason: string; location: string; addVisibleSeal: boolean; sealPageIndex: number }
     ) => {
       if (digitalSignBusy) return;
@@ -1493,17 +1844,23 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           ocrLayersByPage,
           watermark,
           pageNumbers,
-          { unlockedProxies: proxiesRef.current }
+          {
+            unlockedProxies: proxiesRef.current,
+            batesNumbers,
+            customFormFields,
+            outlines: outlineNodes,
+            outlinesModified,
+          }
         );
-        const { signPdfWithPfx } = await import("../utils/pdfDigitalSign");
-        const { signedBytes, signer } = await signPdfWithPfx(editedBytes, pfxBytes, password, opts);
+        const { signPdfWithWindowsCert } = await import("../utils/pdfDigitalSign");
+        const { signedBytes, signerName } = await signPdfWithWindowsCert(editedBytes, cert, opts);
         await writeFileBytes(targetPath, signedBytes);
         const savedName = targetPath.split(/[/\\]/).pop() || `${base}_signed.pdf`;
         setShowDigitalSignModal(false);
         onOpenNewPdfTab(savedName, signedBytes);
-        onNotify(`Cryptographically signed by ${signer.commonName} & saved as ${savedName}`);
+        onNotify(`Signed via Windows Certificate Store (${signerName}) & saved as ${savedName}`);
       } catch (err) {
-        onNotify(`Digital signing failed: ${String(err)}`);
+        onNotify(`Windows Certificate signing failed: ${String(err)}`);
       } finally {
         setDigitalSignBusy(false);
       }
@@ -1566,7 +1923,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         try {
           const canvas = await renderPageForOcr(spec);
           const pngBytes = await canvasToPngBytes(canvas);
-          const res = await runOcrOnPngBytes(pngBytes);
+          const res = await runOcrOnPngBytes(pngBytes, selectedOcrLang || undefined);
           return res.lines;
         } catch {
           return [];
@@ -2156,7 +2513,13 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             ocrLayersByPage,
             watermark,
             pageNumbers,
-            { unlockedProxies: proxiesRef.current }
+            {
+              unlockedProxies: proxiesRef.current,
+              batesNumbers,
+              customFormFields,
+              outlines: outlineNodes,
+              outlinesModified,
+            }
           );
           let targetPath = saveAs ? null : tab.path;
           if (!targetPath) {
@@ -2189,6 +2552,10 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         ocrLayersByPage,
         watermark,
         pageNumbers,
+        batesNumbers,
+        customFormFields,
+        outlineNodes,
+        outlinesModified,
         tab.path,
         tab.title,
         onUpdateTabMeta,
@@ -2634,10 +3001,31 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                     className="tools-dropdown-item"
                     onClick={() => {
                       setShowToolsMenu(false);
+                      setShowSmartRedactModal(true);
+                    }}
+                    title="Auto-find & permanently redact SSNs, Credit Cards, Emails, Phones, or Regex across all pages"
+                  >
+                    <EyeOff size={14} color="#ef4444" /> Smart Find &amp; Redact (SSN / Regex)...
+                  </button>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      setFormDesignerActive((v) => !v);
+                    }}
+                    title="Place real fillable Text, Checkbox, Dropdown, Date & Signature form fields on this PDF"
+                  >
+                    <FormInput size={14} color={formDesignerActive ? "var(--accent)" : "#2563eb"} />
+                    {formDesignerActive ? "Exit Form Designer" : "Fillable Form Designer (Create Fields)"}
+                  </button>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
                       setShowWatermarkModal(true);
                     }}
                   >
-                    <Droplets size={14} /> Watermark &amp; Page Numbers...
+                    <Droplets size={14} /> Watermark, Page &amp; Bates Numbers...
                   </button>
                   <button
                     className="tools-dropdown-item"
@@ -2646,7 +3034,17 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                       setShowCompressModal(true);
                     }}
                   >
-                    <Minimize size={14} /> Compress / Shrink PDF...
+                    <Minimize size={14} /> Optimize &amp; Compress PDF (Space Audit)...
+                  </button>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      handleExportPdfA();
+                    }}
+                    title="Export archival PDF/A-2b with embedded XMP metadata & sRGB OutputIntent"
+                  >
+                    <Archive size={14} color="#0d9488" /> Export PDF/A-2b (Archival)...
                   </button>
                   <button
                     className="tools-dropdown-item"
@@ -2691,6 +3089,33 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                         Auto-Merge Dropped Files: {dropMergeAuto ? "ON" : "OFF"}
                       </button>
                     </>
+                  )}
+                  {ocrLanguages.length > 1 && (
+                    <div
+                      style={{
+                        padding: "5px 8px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 6,
+                        fontSize: 11.5,
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      <span>OCR Lang:</span>
+                      <select
+                        value={selectedOcrLang}
+                        onChange={(e) => setSelectedOcrLang(e.target.value)}
+                        className="subbar-select"
+                        style={{ maxWidth: 150 }}
+                      >
+                        {ocrLanguages.map((l) => (
+                          <option key={l.tag} value={l.tag}>
+                            {l.display_name} ({l.tag})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   )}
                   {pages.length > 1 && (
                     <button
@@ -3068,40 +3493,89 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                   </div>
                 </div>
               ) : sidebarTab === "outline" ? (
-                <div className="pdf-thumbs-list" style={{ gap: 2 }}>
+                <div className="pdf-thumbs-list" style={{ gap: 4 }}>
+                  <div className="pdf-sidebar-actions" style={{ padding: "4px 6px" }}>
+                    <button
+                      className="icon-btn"
+                      style={{ height: 26, fontSize: 11.5 }}
+                      onClick={addBookmarkForCurrentPage}
+                      title="Add a PDF bookmark pointing to the current page"
+                    >
+                      <Plus size={13} /> Add Bookmark
+                    </button>
+                    <button
+                      className="icon-btn"
+                      style={{ height: 26, fontSize: 11.5 }}
+                      disabled={outlineNodes.length === 0}
+                      onClick={handleGenerateTocFromOutlines}
+                      title="Insert a vector Table of Contents page at Page 1 from these bookmarks"
+                    >
+                      <BookOpen size={13} /> Insert TOC
+                    </button>
+                  </div>
                   {outlineNodes.length === 0 ? (
                     <div style={{ padding: 14, fontSize: 12, color: "var(--text-muted)", textAlign: "center" }}>
-                      This PDF has no embedded bookmarks / table of contents.
+                      No bookmarks yet. Click <strong>Add Bookmark</strong> to build a Table of Contents.
                     </div>
                   ) : (
-                    (() => {
-                      const renderNodes = (nodes: PdfOutlineNode[], depth = 0): React.ReactNode =>
-                        nodes.map((node, i) => (
-                          <React.Fragment key={`${depth}-${i}-${node.title}`}>
-                            <button
-                              className="outline-item-btn"
-                              style={{ paddingLeft: 10 + depth * 14 }}
-                              onClick={() => {
-                                if (node.pageIndex !== null && pages[node.pageIndex]) {
-                                  scrollToPage(pages[node.pageIndex].id);
-                                }
-                              }}
-                              title={node.title}
-                            >
-                              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
-                                {node.title}
-                              </span>
-                              {node.pageIndex !== null && (
-                                <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
-                                  {node.pageIndex + 1}
-                                </span>
-                              )}
-                            </button>
-                            {node.items.length > 0 && renderNodes(node.items, depth + 1)}
-                          </React.Fragment>
-                        ));
-                      return renderNodes(outlineNodes);
-                    })()
+                    outlineNodes.map((node, i) => (
+                      <div
+                        key={`bm-${i}-${node.title}`}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 3,
+                          padding: "2px 4px",
+                        }}
+                      >
+                        <button
+                          className="outline-item-btn"
+                          style={{ flex: 1, minWidth: 0, padding: "5px 6px" }}
+                          onClick={() => {
+                            if (node.pageIndex !== null && pages[node.pageIndex]) {
+                              scrollToPage(pages[node.pageIndex].id);
+                            }
+                          }}
+                          onDoubleClick={() => renameBookmarkAt(i)}
+                          title={`${node.title} (double-click to rename)`}
+                        >
+                          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1 }}>
+                            {node.title}
+                          </span>
+                          {node.pageIndex !== null && (
+                            <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>
+                              p.{node.pageIndex + 1}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          className="mini-icon-btn"
+                          style={{ width: 20, height: 20 }}
+                          disabled={i === 0}
+                          onClick={() => moveBookmarkAt(i, -1)}
+                          title="Move Bookmark Up"
+                        >
+                          <ChevronUp size={11} />
+                        </button>
+                        <button
+                          className="mini-icon-btn"
+                          style={{ width: 20, height: 20 }}
+                          disabled={i === outlineNodes.length - 1}
+                          onClick={() => moveBookmarkAt(i, 1)}
+                          title="Move Bookmark Down"
+                        >
+                          <ChevronDown size={11} />
+                        </button>
+                        <button
+                          className="mini-icon-btn danger"
+                          style={{ width: 20, height: 20 }}
+                          onClick={() => deleteBookmarkAt(i)}
+                          title="Delete Bookmark"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    ))
                   )}
                 </div>
               ) : (
@@ -3203,6 +3677,122 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           )}
 
           <div ref={viewportRef} className="pdf-viewport">
+            {formDesignerActive && (() => {
+              const selectedField = customFormFields.find((f) => f.id === selectedFormFieldId) || null;
+              const fieldTypes: CustomFormFieldType[] = [
+                "text",
+                "multiline",
+                "checkbox",
+                "dropdown",
+                "date",
+                "signature",
+              ];
+              return (
+                <div
+                  style={{
+                    position: "sticky",
+                    top: 8,
+                    zIndex: 45,
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "8px 12px",
+                    marginBottom: 12,
+                    borderRadius: 10,
+                    border: "1px solid var(--accent)",
+                    background: "var(--bg-surface)",
+                    boxShadow: "var(--shadow-lg)",
+                    maxWidth: "96%",
+                    fontSize: 12,
+                  }}
+                >
+                  <strong style={{ color: "var(--accent)", display: "inline-flex", alignItems: "center", gap: 5 }}>
+                    <FormInput size={14} /> Form Designer:
+                  </strong>
+                  <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                    {fieldTypes.map((ft) => (
+                      <button
+                        key={ft}
+                        className={`icon-btn ${formPlaceType === ft ? "primary" : ""}`}
+                        style={{ height: 26, fontSize: 11.5 }}
+                        onClick={() => setFormPlaceType(ft)}
+                      >
+                        + {FORM_FIELD_TYPE_LABELS[ft]}
+                      </button>
+                    ))}
+                  </div>
+                  {selectedField && (
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <input
+                        type="text"
+                        value={selectedField.name}
+                        onChange={(e) => {
+                          setCustomFormFields((prev) =>
+                            prev.map((f) =>
+                              f.id === selectedField.id ? { ...f, name: e.target.value } : f
+                            )
+                          );
+                          onMarkDirty(true);
+                        }}
+                        placeholder="Field name"
+                        title="AcroForm field name"
+                        style={{
+                          height: 26,
+                          width: 130,
+                          borderRadius: 6,
+                          border: "1px solid var(--border)",
+                          background: "var(--bg-subtle)",
+                          padding: "0 7px",
+                          fontSize: 11.5,
+                          userSelect: "text",
+                        }}
+                      />
+                      {selectedField.fieldType === "dropdown" && (
+                        <input
+                          type="text"
+                          value={(selectedField.options || []).join(", ")}
+                          onChange={(e) => {
+                            const opts = e.target.value.split(",").map((s) => s.trim());
+                            setCustomFormFields((prev) =>
+                              prev.map((f) =>
+                                f.id === selectedField.id ? { ...f, options: opts } : f
+                              )
+                            );
+                            onMarkDirty(true);
+                          }}
+                          placeholder="Options (comma-separated)"
+                          title="Dropdown choices separated by commas"
+                          style={{
+                            height: 26,
+                            width: 170,
+                            borderRadius: 6,
+                            border: "1px solid var(--border)",
+                            background: "var(--bg-subtle)",
+                            padding: "0 7px",
+                            fontSize: 11.5,
+                            userSelect: "text",
+                          }}
+                        />
+                      )}
+                    </div>
+                  )}
+                  <span style={{ color: "var(--text-muted)", fontSize: 11 }}>
+                    Click any page to place ({customFormFields.length} field{customFormFields.length === 1 ? "" : "s"})
+                  </span>
+                  <button
+                    className="icon-btn"
+                    style={{ height: 26, fontSize: 11.5, marginLeft: "auto" }}
+                    onClick={() => {
+                      setFormDesignerActive(false);
+                      setSelectedFormFieldId(null);
+                    }}
+                  >
+                    Done
+                  </button>
+                </div>
+              );
+            })()}
             {passwordRequired ? (
               <div className="modal-card" style={{ marginTop: 60, width: 380 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -3271,6 +3861,27 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                           style={style}
                           watermark={watermark}
                           pageNumbers={pageNumbers}
+                          batesNumbers={batesNumbers}
+                          formDesignerActive={formDesignerActive}
+                          formPlaceType={formPlaceType}
+                          customFormFields={customFormFields.filter((f) => f.pageId === spec.id) || EMPTY_CUSTOM_FIELDS}
+                          selectedFormFieldId={selectedFormFieldId}
+                          onSelectFormField={setSelectedFormFieldId}
+                          onPlaceFormField={(f) => {
+                            setCustomFormFields((prev) => [...prev, f]);
+                            onMarkDirty(true);
+                          }}
+                          onUpdateFormField={(id, patch) => {
+                            setCustomFormFields((prev) =>
+                              prev.map((f) => (f.id === id ? { ...f, ...patch } : f))
+                            );
+                            onMarkDirty(true);
+                          }}
+                          onDeleteFormField={(id) => {
+                            setCustomFormFields((prev) => prev.filter((f) => f.id !== id));
+                            if (selectedFormFieldId === id) setSelectedFormFieldId(null);
+                            onMarkDirty(true);
+                          }}
                           annotations={annotationsByPage.get(spec.id) || EMPTY_ANNOTATIONS}
                           selectedId={selectedId}
                           forceEditId={forceEditId}
@@ -3309,6 +3920,27 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                     style={style}
                     watermark={watermark}
                     pageNumbers={pageNumbers}
+                    batesNumbers={batesNumbers}
+                    formDesignerActive={formDesignerActive}
+                    formPlaceType={formPlaceType}
+                    customFormFields={customFormFields.filter((f) => f.pageId === spec.id) || EMPTY_CUSTOM_FIELDS}
+                    selectedFormFieldId={selectedFormFieldId}
+                    onSelectFormField={setSelectedFormFieldId}
+                    onPlaceFormField={(f) => {
+                      setCustomFormFields((prev) => [...prev, f]);
+                      onMarkDirty(true);
+                    }}
+                    onUpdateFormField={(id, patch) => {
+                      setCustomFormFields((prev) =>
+                        prev.map((f) => (f.id === id ? { ...f, ...patch } : f))
+                      );
+                      onMarkDirty(true);
+                    }}
+                    onDeleteFormField={(id) => {
+                      setCustomFormFields((prev) => prev.filter((f) => f.id !== id));
+                      if (selectedFormFieldId === id) setSelectedFormFieldId(null);
+                      onMarkDirty(true);
+                    }}
                     annotations={annotationsByPage.get(spec.id) || EMPTY_ANNOTATIONS}
                     selectedId={selectedId}
                     forceEditId={forceEditId}
@@ -3388,11 +4020,21 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
 
           {showCompressModal && (
             <CompressPdfModal
+              currentBytes={tab.bytes}
               currentBytesLength={tab.bytes.length}
               busy={compressBusy}
               progressText={compressProgress}
               onClose={() => setShowCompressModal(false)}
               onCompress={handleCompressPdf}
+            />
+          )}
+
+          {showSmartRedactModal && (
+            <SmartRedactModal
+              totalPages={pages.length}
+              onScanPages={handleScanSmartRedact}
+              onApplyMatches={handleApplySmartRedact}
+              onClose={() => setShowSmartRedactModal(false)}
             />
           )}
 
@@ -3408,13 +4050,15 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             <WatermarkPageNumModal
               watermark={watermark}
               pageNumbers={pageNumbers}
+              batesNumbers={batesNumbers}
               onClose={() => setShowWatermarkModal(false)}
-              onApply={(wm, pn) => {
+              onApply={(wm, pn, bates) => {
                 setWatermark(wm);
                 setPageNumbers(pn);
+                setBatesNumbers(bates);
                 onMarkDirty(true);
                 setShowWatermarkModal(false);
-                onNotify("Updated watermark / page numbers (saved when you Save PDF).");
+                onNotify("Updated watermark / page / Bates numbers (saved when you Save PDF).");
               }}
             />
           )}
@@ -3447,6 +4091,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
               busy={digitalSignBusy}
               onClose={() => setShowDigitalSignModal(false)}
               onSign={handleDigitalSignPdf}
+              onSignWithWindowsCert={handleDigitalSignWithWindowsCert}
               onNotify={onNotify}
             />
           )}

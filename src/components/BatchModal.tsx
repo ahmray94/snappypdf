@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowDown,
   ArrowDownAZ,
@@ -7,20 +7,31 @@ import {
   Files,
   FolderInput,
   Layers,
+  ScanText,
   Trash2,
   X,
 } from "lucide-react";
-import { DocKind } from "../types/document";
+import { DocKind, OcrLanguageInfo, PdfOutlineNode } from "../types/document";
 import {
+  canvasToPngBytes,
   detectDocKind,
   getFileNameFromPath,
+  isTauriEnv,
+  listOcrLanguages,
   listSupportedFilesInDir,
   pickFolder,
   pickOpenFiles,
   readFileBytes,
+  runOcrOnPngBytes,
   writeFileBytes,
 } from "../utils/tauriBridge";
 import { convertFileToPdfBytes } from "../utils/fileToPdf";
+import {
+  createTableOfContentsPdfBytes,
+  embedPdfOutlines,
+  shiftOutlinePageIndices,
+} from "../utils/pdfBookmarksAndBates";
+import { buildEditedPdfBytes } from "../utils/pdfExport";
 
 interface BatchItem {
   id: string;
@@ -49,6 +60,17 @@ export const BatchModal: React.FC<BatchModalProps> = ({
   const [items, setItems] = useState<BatchItem[]>([]);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  const [includeAutoToc, setIncludeAutoToc] = useState(true);
+  const [ocrLanguages, setOcrLanguages] = useState<OcrLanguageInfo[]>([]);
+  const [selectedOcrLang, setSelectedOcrLang] = useState("");
+
+  useEffect(() => {
+    if (!isTauriEnv()) return;
+    listOcrLanguages().then((langs) => {
+      setOcrLanguages(langs);
+      if (langs.length > 0) setSelectedOcrLang(langs[0].tag);
+    });
+  }, []);
 
   const handleAddFiles = async () => {
     const picked = await pickOpenFiles(true, "all");
@@ -115,21 +137,116 @@ export const BatchModal: React.FC<BatchModalProps> = ({
     try {
       const { PDFDocument } = await import("pdf-lib");
       const combined = await PDFDocument.create();
+      const outlines: PdfOutlineNode[] = [];
+
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         setStatus(`Converting ${i + 1} / ${items.length}: ${item.name}...`);
+        const startPageIdx = combined.getPageCount();
         const pdfBytes = await convertSingleItemToPdfBytes(item);
         const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
         const copied = await combined.copyPages(srcDoc, srcDoc.getPageIndices());
         copied.forEach((p) => combined.addPage(p));
+        outlines.push({
+          title: item.name.replace(/\.[^.]+$/, ""),
+          pageIndex: startPageIdx,
+          items: [],
+        });
       }
+
+      if (includeAutoToc && outlines.length > 1) {
+        setStatus("Generating clickable Table of Contents & Bookmarks...");
+        const { tocBytes, tocPageCount } = await createTableOfContentsPdfBytes(
+          outlines,
+          "Packet Table of Contents"
+        );
+        const tocDoc = await PDFDocument.load(tocBytes);
+        const tocPages = await combined.copyPages(tocDoc, tocDoc.getPageIndices());
+        for (let t = tocPages.length - 1; t >= 0; t--) {
+          combined.insertPage(0, tocPages[t]);
+        }
+        embedPdfOutlines(combined, shiftOutlinePageIndices(outlines, tocPageCount));
+      } else if (outlines.length > 0) {
+        embedPdfOutlines(combined, outlines);
+      }
+
       setStatus("Finalizing combined PDF...");
       const outBytes = await combined.save();
       onOpenCombinedPdf(`Combined_${items.length}_files.pdf`, outBytes);
-      onNotify(`Combined ${items.length} file(s) into one PDF!`);
+      onNotify(
+        `Combined ${items.length} file(s) into one PDF${
+          includeAutoToc && outlines.length > 1 ? " with Table of Contents & Bookmarks!" : " with Bookmarks!"
+        }`
+      );
       onClose();
     } catch (err) {
       onNotify(`Combine failed: ${String(err)}`);
+    } finally {
+      setBusy(false);
+      setStatus("");
+    }
+  };
+
+  const handleBatchOcrToFolder = async () => {
+    if (items.length === 0 || busy) return;
+    const outDir = await pickFolder();
+    if (!outDir) return;
+    setBusy(true);
+    try {
+      const { pdfjsLib } = await import("../utils/pdfjsInit");
+      let count = 0;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        setStatus(`OCR ${i + 1} / ${items.length}: Loading ${item.name}...`);
+        const pdfBytes = await convertSingleItemToPdfBytes(item);
+        const proxy = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+        try {
+          const pageSpecs = [];
+          const ocrByPage: Record<string, import("../types/document").OcrLineResult[]> = {};
+          for (let p = 0; p < proxy.numPages; p++) {
+            setStatus(
+              `OCR ${i + 1}/${items.length} (${item.name}) — Page ${p + 1}/${proxy.numPages}...`
+            );
+            const page = await proxy.getPage(p + 1);
+            const vp = page.getViewport({ scale: 2.0 });
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(vp.width));
+            canvas.height = Math.max(1, Math.round(vp.height));
+            try {
+              const ctx = canvas.getContext("2d")!;
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              await page.render({ canvasContext: ctx, viewport: vp }).promise;
+              const pngBytes = await canvasToPngBytes(canvas);
+              const ocrRes = await runOcrOnPngBytes(pngBytes, selectedOcrLang || undefined);
+              const pageId = `ocr-${i}-${p}`;
+              pageSpecs.push({ id: pageId, sourceId: "main", sourcePageIndex: p, rotation: 0 });
+              if (ocrRes.lines.length > 0) ocrByPage[pageId] = ocrRes.lines;
+            } finally {
+              canvas.width = 0;
+              canvas.height = 0;
+            }
+          }
+          const searchableBytes = await buildEditedPdfBytes(
+            new Map([["main", pdfBytes]]),
+            pageSpecs,
+            [],
+            {},
+            false,
+            ocrByPage
+          );
+          const base = item.name.replace(/\.[^.]+$/, "");
+          const sep = outDir.endsWith("\\") || outDir.endsWith("/") ? "" : "\\";
+          await writeFileBytes(`${outDir}${sep}${base}_searchable.pdf`, searchableBytes);
+          count++;
+        } finally {
+          await proxy.destroy().catch(() => {});
+        }
+      }
+      onNotify(`Batch OCR finished: saved ${count} searchable PDF(s) in ${outDir}`);
+      onClose();
+    } catch (err) {
+      onNotify(`Batch OCR failed: ${String(err)}`);
     } finally {
       setBusy(false);
       setStatus("");
@@ -268,9 +385,58 @@ export const BatchModal: React.FC<BatchModalProps> = ({
           <div style={{ fontSize: 12, color: "var(--accent)", fontWeight: 600 }}>{status}</div>
         )}
 
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 10,
+            fontSize: 12,
+            color: "var(--text-secondary)",
+          }}
+        >
+          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={includeAutoToc}
+              onChange={(e) => setIncludeAutoToc(e.target.checked)}
+              disabled={busy}
+            />
+            Auto-generate Table of Contents &amp; Bookmarks when combining
+          </label>
+          {ocrLanguages.length > 0 && (
+            <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              OCR Language:
+              <select
+                value={selectedOcrLang}
+                onChange={(e) => setSelectedOcrLang(e.target.value)}
+                className="subbar-select"
+                disabled={busy}
+              >
+                {ocrLanguages.map((l) => (
+                  <option key={l.tag} value={l.tag}>
+                    {l.display_name} ({l.tag})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{items.length} file(s) queued</span>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {isTauriEnv() && (
+              <button
+                className="icon-btn"
+                disabled={busy || items.length === 0}
+                onClick={handleBatchOcrToFolder}
+                title="Run offline Windows OCR on every queued file and save searchable PDFs to a folder"
+              >
+                <ScanText size={15} /> Batch OCR → Folder
+              </button>
+            )}
             <button
               className="icon-btn"
               disabled={busy || items.length === 0}

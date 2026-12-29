@@ -1,6 +1,6 @@
 # SnappyPDF — Development Notes & Cross-PC Handoff
 
-> **Last Updated:** 2026-12-29 (v1.2.1 — Unified Public Repo & Releases)
+> **Last Updated:** 2026-12-29 (v1.3.0 — Phase 3 Power Features Complete)
 > **Public Source Repo:** `ahmray94/snappypdf` (Public — MIT License, 100% Free & Open Source)
 > **Public Showcase & Releases Repo:** `ahmray94/snappypdf-releases` (Public Windows binary releases)
 
@@ -98,12 +98,17 @@ Use this file to catch up instantly when switching PCs. Just tell Antigravity: *
 
 ---
 
-## 5. Phase 3 Roadmap — Free Adobe-Acrobat-Replacing Power Features
+## 5. Phase 3 Power Features Completed (`v1.3.0`)
 
-1. **Interactive Fillable Form Creator:** Drag-and-drop creation of AcroForm text inputs, checkboxes, radio buttons, dropdowns, date fields, and signature fields on any PDF.
-2. **Smart Pattern Redaction (Find & Redact):** Auto-find and permanently redact SSNs, credit cards, phones, emails, or custom regex across all pages.
-3. **Bookmark Editor, Auto-TOC & Bates Numbering:** Edit PDF outlines, auto-generate clickable Table of Contents on merge, and apply sequential Bates numbering (`EXH-00001`).
-4. **Multi-Language Offline OCR & Batch OCR Queue:** Expose all installed Windows OCR language packs + folder-wide Batch OCR to Searchable PDF.
-5. **Windows Certificate Store & RFC 3161 Timestamped Signatures:** Sign with Windows Cert Store / smart cards + trusted timestamps.
-6. **Lossless PDF Optimizer & PDF/A Archival Export:** Image downsampling & object pruning without rasterizing crisp vector text, plus PDF/A export.
-7. *(Optional housekeeping)* Delete the old accidental `dev-mod` release on `ahmray94/snappypdf-releases`.
+- **Smart Pattern Redaction (`src/utils/patternRedact.ts`, `src/components/SmartRedactModal.tsx`):**
+  - Auto-scans all pages (including split PDF text spans & OCR layers) for SSNs, Luhn-verified Credit Cards, Emails, Phone Numbers, Dates, or Custom Keyword/Regex and marks matches for permanent destruction on Save.
+- **Interactive Fillable Form Creator (`src/utils/pdfFormBuilder.ts`, `src/components/FormDesignerOverlay.tsx`):**
+  - Drag/resize placement of real standard AcroForm fields (Text, Multiline, Checkbox, Dropdown, Date, Signature) on any PDF page — saved natively via `pdf-lib`.
+- **Bookmark / Outline Editor, Auto-TOC & Bates Numbering (`src/utils/pdfBookmarksAndBates.ts`, `src/components/PdfToolsModals.tsx`):**
+  - Create, rename, reorder, and delete PDF bookmarks directly in the Outline sidebar, write standard ISO 32000 `/Outlines` on save, insert a generated vector Table of Contents page (and auto-generate TOC + Bookmarks on Batch Combine!), and stamp sequential Bates numbers (`EXH-00001`).
+- **Multi-Language Offline OCR & Batch OCR Queue (`src-tauri/src/ocr.rs`, `src/components/BatchModal.tsx`):**
+  - Exposes all installed Windows OCR language packs (`list_ocr_languages` + `x-ocr-lang`) in both PDF Editor and Batch modal, plus **Batch OCR → Searchable PDFs** for entire folders of scanned files.
+- **Windows Certificate Store & RFC 3161 Timestamped Signatures (`src-tauri/src/signing.rs`, `src/utils/pdfDigitalSign.ts`, `src/components/DigitalSignModal.tsx`):**
+  - Lists and signs directly with Windows Personal Certificate Store certificates & smart cards via Win32 CryptoAPI `CryptSignMessage` (private keys never leave Windows), plus optional RFC 3161 TSA timestamping.
+- **Space Audit, Lossless PDF Optimizer & PDF/A-2b Export (`src/utils/pdfOptimizeAndArchive.ts`, `src/components/PdfToolsModals.tsx`):**
+  - Live per-category Space Usage Audit bar (Images / Fonts / Content / Other), vector-preserving **Lossless Optimize** preset, and archival **PDF/A-2b** export with XMP `pdfaid:part=2` / `conformance=B` + sRGB OutputIntent.

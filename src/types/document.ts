@@ -217,6 +217,53 @@ export interface PageNumberConfig {
   color: string;
 }
 
+export interface BatesNumberConfig {
+  enabled: boolean;
+  prefix: string;
+  suffix: string;
+  startNumber: number;
+  digits: number; // zero-padding width, e.g. 5 -> 00001
+  position: PageNumberPosition;
+  skipFirstPage: boolean;
+  fontSize: number;
+  color: string;
+}
+
+export type CustomFormFieldType =
+  | "text"
+  | "multiline"
+  | "checkbox"
+  | "dropdown"
+  | "date"
+  | "signature";
+
+export interface CustomFormFieldSpec {
+  id: string;
+  pageId: string;
+  name: string;
+  fieldType: CustomFormFieldType;
+  x: number; // 0..1 normalized from top-left
+  y: number; // 0..1 normalized from top-left
+  width: number; // 0..1
+  height: number; // 0..1
+  defaultValue?: string;
+  options?: string[]; // dropdown choices
+  fontSize?: number;
+}
+
+export interface OcrLanguageInfo {
+  tag: string;
+  display_name: string;
+}
+
+export interface WinCertInfo {
+  thumbprint: string;
+  subject_name: string;
+  issuer_name: string;
+  valid_from: string;
+  valid_to: string;
+}
+
 export interface PdfOutlineNode {
   title: string;
   pageIndex: number | null;

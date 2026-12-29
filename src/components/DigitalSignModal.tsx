@@ -1,5 +1,6 @@
-import React, { useState } from "react";
-import { Award, CheckCircle2, FileKey2, KeyRound, ShieldCheck, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Award, CheckCircle2, Clock, FileKey2, KeyRound, Laptop, ShieldCheck, X } from "lucide-react";
+import { WinCertInfo } from "../types/document";
 import {
   ParsedPfxInfo,
   generateSelfSignedPfx,
@@ -8,6 +9,7 @@ import {
 import {
   getFileNameFromPath,
   isTauriEnv,
+  listWindowsCertificates,
   pickOpenFiles,
   pickSaveFile,
   readFileBytes,
@@ -22,6 +24,16 @@ interface DigitalSignModalProps {
   onSign: (
     pfxBytes: Uint8Array,
     password: string,
+    opts: {
+      reason: string;
+      location: string;
+      addVisibleSeal: boolean;
+      sealPageIndex: number;
+      tsaUrl?: string;
+    }
+  ) => void;
+  onSignWithWindowsCert?: (
+    cert: WinCertInfo,
     opts: { reason: string; location: string; addVisibleSeal: boolean; sealPageIndex: number }
   ) => void;
   onNotify: (msg: string) => void;
@@ -33,9 +45,29 @@ export const DigitalSignModal: React.FC<DigitalSignModalProps> = ({
   busy,
   onClose,
   onSign,
+  onSignWithWindowsCert,
   onNotify,
 }) => {
-  const [tab, setTab] = useState<"sign" | "create">("sign");
+  const [tab, setTab] = useState<"sign" | "wincert" | "create">("sign");
+
+  // Windows Cert Store tab state
+  const [winCerts, setWinCerts] = useState<WinCertInfo[]>([]);
+  const [loadingWinCerts, setLoadingWinCerts] = useState(false);
+  const [selectedThumbprint, setSelectedThumbprint] = useState("");
+  const [tsaUrl, setTsaUrl] = useState("");
+
+  useEffect(() => {
+    if (tab !== "wincert") return;
+    setLoadingWinCerts(true);
+    listWindowsCertificates()
+      .then((list) => {
+        setWinCerts(list);
+        if (list.length > 0 && !selectedThumbprint) {
+          setSelectedThumbprint(list[0].thumbprint);
+        }
+      })
+      .finally(() => setLoadingWinCerts(false));
+  }, [tab]);
 
   // Sign tab state
   const [pfxBytes, setPfxBytes] = useState<Uint8Array | null>(null);
@@ -141,12 +173,18 @@ export const DigitalSignModal: React.FC<DigitalSignModalProps> = ({
           </button>
         </div>
 
-        <div style={{ display: "flex", gap: 6 }}>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           <button
             className={`icon-btn ${tab === "sign" ? "active" : ""}`}
             onClick={() => setTab("sign")}
           >
-            <FileKey2 size={14} /> Sign with PFX / P12
+            <FileKey2 size={14} /> PFX / P12 File
+          </button>
+          <button
+            className={`icon-btn ${tab === "wincert" ? "active" : ""}`}
+            onClick={() => setTab("wincert")}
+          >
+            <Laptop size={14} /> Windows Cert Store
           </button>
           <button
             className={`icon-btn ${tab === "create" ? "active" : ""}`}
@@ -156,7 +194,146 @@ export const DigitalSignModal: React.FC<DigitalSignModalProps> = ({
           </button>
         </div>
 
-        {tab === "sign" ? (
+        {tab === "wincert" ? (
+          <>
+            <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+              Sign using any certificate with a private key in your Windows Personal Certificate Store
+              (including USB hardware tokens &amp; smart cards). Private keys never leave Windows.
+            </div>
+            <div
+              style={{
+                border: "1px solid var(--border)",
+                borderRadius: 10,
+                background: "var(--bg-subtle)",
+                maxHeight: 170,
+                overflowY: "auto",
+                padding: 6,
+                display: "flex",
+                flexDirection: "column",
+                gap: 5,
+              }}
+            >
+              {loadingWinCerts ? (
+                <div style={{ padding: 14, fontSize: 12, color: "var(--text-muted)", textAlign: "center" }}>
+                  Loading Windows Personal Certificate Store...
+                </div>
+              ) : winCerts.length === 0 ? (
+                <div style={{ padding: 14, fontSize: 12, color: "var(--text-muted)", textAlign: "center" }}>
+                  {isTauriEnv()
+                    ? "No signing certificates with private keys found in Windows Personal store."
+                    : "Windows Certificate Store is available inside the SnappyPDF Windows desktop app."}
+                </div>
+              ) : (
+                winCerts.map((c) => {
+                  const active = selectedThumbprint === c.thumbprint;
+                  return (
+                    <button
+                      key={c.thumbprint}
+                      onClick={() => setSelectedThumbprint(c.thumbprint)}
+                      style={{
+                        textAlign: "left",
+                        padding: "8px 10px",
+                        borderRadius: 8,
+                        border: active ? "2px solid var(--accent)" : "1px solid var(--border)",
+                        background: active ? "var(--accent-soft)" : "var(--bg-surface)",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text-primary)" }}>
+                        {c.subject_name}
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--text-secondary)", marginTop: 2 }}>
+                        Issuer: {c.issuer_name} • Valid: {c.valid_from} – {c.valid_to}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, fontWeight: 600 }}>
+                Reason
+                <input
+                  type="text"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  style={{
+                    height: 32,
+                    borderRadius: 7,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg-subtle)",
+                    padding: "0 8px",
+                    fontSize: 12.5,
+                    outline: "none",
+                    userSelect: "text",
+                  }}
+                />
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, fontWeight: 600 }}>
+                Location (optional)
+                <input
+                  type="text"
+                  placeholder="e.g. New York, US"
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  style={{
+                    height: 32,
+                    borderRadius: 7,
+                    border: "1px solid var(--border)",
+                    background: "var(--bg-subtle)",
+                    padding: "0 8px",
+                    fontSize: 12.5,
+                    outline: "none",
+                    userSelect: "text",
+                  }}
+                />
+              </label>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 12.5 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={addVisibleSeal}
+                  onChange={(e) => setAddVisibleSeal(e.target.checked)}
+                />
+                Show visible digital seal box on page
+              </label>
+              {addVisibleSeal && totalPages > 1 && (
+                <select
+                  value={sealPageIndex}
+                  onChange={(e) => setSealPageIndex(Number(e.target.value))}
+                  className="subbar-select"
+                >
+                  {Array.from({ length: totalPages }, (_, i) => (
+                    <option key={i} value={i}>
+                      Page {i + 1}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button className="icon-btn" onClick={onClose} disabled={busy}>
+                Cancel
+              </button>
+              <button
+                className="icon-btn primary"
+                disabled={busy || !selectedThumbprint || !onSignWithWindowsCert}
+                onClick={() => {
+                  const cert = winCerts.find((c) => c.thumbprint === selectedThumbprint);
+                  if (cert && onSignWithWindowsCert) {
+                    onSignWithWindowsCert(cert, { reason, location, addVisibleSeal, sealPageIndex });
+                  }
+                }}
+              >
+                <Award size={15} /> {busy ? "Signing..." : "Sign with Windows Cert"}
+              </button>
+            </div>
+          </>
+        ) : tab === "sign" ? (
           <>
             <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
               <button className="icon-btn" onClick={handleBrowsePfx} disabled={busy}>
@@ -283,6 +460,38 @@ export const DigitalSignModal: React.FC<DigitalSignModalProps> = ({
               )}
             </div>
 
+            <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12, fontWeight: 600 }}>
+              <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <Clock size={12} color="var(--accent)" /> RFC 3161 Trusted Timestamp Server (Optional)
+                </span>
+                <button
+                  type="button"
+                  className="mini-icon-btn"
+                  style={{ width: "auto", padding: "0 6px", fontSize: 10.5 }}
+                  onClick={() => setTsaUrl("http://timestamp.digicert.com")}
+                >
+                  Use DigiCert TSA
+                </button>
+              </span>
+              <input
+                type="text"
+                placeholder="Leave blank for 100% offline signing, or e.g. http://timestamp.digicert.com"
+                value={tsaUrl}
+                onChange={(e) => setTsaUrl(e.target.value)}
+                style={{
+                  height: 30,
+                  borderRadius: 7,
+                  border: "1px solid var(--border)",
+                  background: "var(--bg-subtle)",
+                  padding: "0 8px",
+                  fontSize: 12,
+                  outline: "none",
+                  userSelect: "text",
+                }}
+              />
+            </label>
+
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button className="icon-btn" onClick={onClose} disabled={busy}>
                 Cancel
@@ -297,12 +506,18 @@ export const DigitalSignModal: React.FC<DigitalSignModalProps> = ({
                       const info = parsePfxCertificate(pfxBytes, password);
                       setCertInfo(info);
                       setCertError("");
-                    } catch (err) {
+                    } catch {
                       setCertError("Wrong certificate password or invalid PFX.");
                       return;
                     }
                   }
-                  onSign(pfxBytes, password, { reason, location, addVisibleSeal, sealPageIndex });
+                  onSign(pfxBytes, password, {
+                    reason,
+                    location,
+                    addVisibleSeal,
+                    sealPageIndex,
+                    tsaUrl: tsaUrl.trim() || undefined,
+                  });
                 }}
               >
                 <Award size={15} /> {busy ? "Signing..." : "Sign & Save PDF"}

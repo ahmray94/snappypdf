@@ -33,11 +33,14 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
-      - name: Typecheck, build frontend, and run automated tests
-        run: |
-          npm run build
-          npm test
-          cargo test --manifest-path src-tauri/Cargo.toml
+      - name: Typecheck and build frontend
+        run: npm run build
+
+      - name: Run frontend regression tests
+        run: npm test
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri Windows installers & portable executable
         run: npm run tauri build

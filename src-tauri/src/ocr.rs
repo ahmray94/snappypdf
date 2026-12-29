@@ -176,6 +176,14 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn test_windows_ocr_runs_on_icon_png() {
+        use windows::Media::Ocr::OcrEngine;
+        let has_langs = OcrEngine::AvailableRecognizerLanguages()
+            .map(|langs| langs.Size().unwrap_or(0) > 0)
+            .unwrap_or(false);
+        if !has_langs {
+            eprintln!("Skipping Windows OCR test: no OCR language packs installed (e.g. Windows Server CI).");
+            return;
+        }
         let icon_bytes = include_bytes!("../icons/128x128@2x.png");
         let res = run_windows_ocr(icon_bytes);
         assert!(res.is_ok(), "Windows OCR engine failed: {:?}", res.err());

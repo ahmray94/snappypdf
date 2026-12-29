@@ -5,7 +5,14 @@ import {
   generateSelfSignedPfx,
   parsePfxCertificate,
 } from "../utils/pdfDigitalSign";
-import { pickOpenFiles, pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
+import {
+  getFileNameFromPath,
+  isTauriEnv,
+  pickOpenFiles,
+  pickSaveFile,
+  readFileBytes,
+  writeFileBytes,
+} from "../utils/tauriBridge";
 
 interface DigitalSignModalProps {
   totalPages: number;
@@ -51,7 +58,6 @@ export const DigitalSignModal: React.FC<DigitalSignModalProps> = ({
   const handleBrowsePfx = async () => {
     // Allow .pfx and .p12 via custom file input or native dialog
     try {
-      const { isTauriEnv, readFileBytes, getFileNameFromPath } = await import("../utils/tauriBridge");
       if (isTauriEnv()) {
         const { open } = await import("@tauri-apps/plugin-dialog");
         const selected = await open({

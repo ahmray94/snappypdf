@@ -1,6 +1,6 @@
-import * as pdfjsLib from "pdfjs-dist";
+import { pdfjsLib } from "./pdfjsInit";
 import { CellStyle, OcrLineResult, PageSpec, SheetData } from "../types/document";
-import { padColWidths, padSheetRows } from "./xlsxIO";
+import { padColWidths, padSheetRows } from "./sheetCore";
 
 export interface ExtractedSpan {
   text: string;

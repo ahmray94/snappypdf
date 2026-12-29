@@ -10,7 +10,7 @@ interface PdfTextOverlayProps {
   onClickEditSpan: (span: PdfTextSpan) => void;
 }
 
-export const PdfTextOverlay: React.FC<PdfTextOverlayProps> = ({
+export const PdfTextOverlay: React.FC<PdfTextOverlayProps> = React.memo(({
   width,
   height,
   scale,
@@ -67,7 +67,7 @@ export const PdfTextOverlay: React.FC<PdfTextOverlayProps> = ({
       ))}
     </div>
   );
-};
+});
 
 interface PdfFormOverlayProps {
   width: number;
@@ -79,7 +79,7 @@ interface PdfFormOverlayProps {
   onChangeValue: (fieldName: string, value: string | boolean) => void;
 }
 
-export const PdfFormOverlay: React.FC<PdfFormOverlayProps> = ({
+export const PdfFormOverlay: React.FC<PdfFormOverlayProps> = React.memo(({
   width,
   height,
   scale,
@@ -237,4 +237,4 @@ export const PdfFormOverlay: React.FC<PdfFormOverlayProps> = ({
       })}
     </div>
   );
-};
+});

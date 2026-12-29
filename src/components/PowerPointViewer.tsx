@@ -25,7 +25,8 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { DocumentTab } from "../types/document";
-import { EditorHandle } from "./PdfEditor";
+import { EditorHandle } from "../types/editor";
+import { useInViewport } from "../hooks/useInViewport";
 import {
   PptxParagraph,
   PptxPresentation,
@@ -146,10 +147,19 @@ interface SlideCanvasProps {
   widthPt: number;
   targetWidthPx: number;
   interactive?: boolean;
+  idPrefix?: string;
 }
 
 const SlideCanvas: React.FC<SlideCanvasProps> = React.memo(
-  ({ slide, logicalWidth, logicalHeight, widthPt, targetWidthPx, interactive = false }) => {
+  ({
+    slide,
+    logicalWidth,
+    logicalHeight,
+    widthPt,
+    targetWidthPx,
+    interactive = false,
+    idPrefix = "stage",
+  }) => {
     const scaleFactor = targetWidthPx / Math.max(1, logicalWidth);
     const targetHeightPx = Math.round(logicalHeight * scaleFactor);
     const pxPerPt = logicalWidth / Math.max(1, widthPt);
@@ -216,7 +226,7 @@ const SlideCanvas: React.FC<SlideCanvasProps> = React.memo(
               const x2 = el.flipH ? 0 : w;
               const y2 = el.flipV ? 0 : h;
               const pad = Math.max(8, sw * 4);
-              const markerId = `pptx-arrow-${slide.index}-${idx}`;
+              const markerId = `pptx-arrow-${idPrefix}-${slide.index}-${idx}`;
               return (
                 <svg
                   key={idx}
@@ -405,6 +415,7 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
 
     // Presenter Mode
     const [isPresenting, setIsPresenting] = useState(false);
+    const [isPrinting, setIsPrinting] = useState(false);
     const [blackout, setBlackout] = useState(false);
     const [presentShowNotes, setPresentShowNotes] = useState(false);
     const [elapsedSec, setElapsedSec] = useState(0);
@@ -649,16 +660,36 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
       }
     }, [pres, tab.title, onOpenNewPdfTab, onNotify]);
 
+    const handlePrint = useCallback(() => {
+      setIsPrinting(true);
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          window.print();
+        });
+      });
+    }, []);
+
+    useEffect(() => {
+      const onBeforePrint = () => setIsPrinting(true);
+      const onAfterPrint = () => setIsPrinting(false);
+      window.addEventListener("beforeprint", onBeforePrint);
+      window.addEventListener("afterprint", onAfterPrint);
+      return () => {
+        window.removeEventListener("beforeprint", onBeforePrint);
+        window.removeEventListener("afterprint", onAfterPrint);
+      };
+    }, []);
+
     useImperativeHandle(
       ref,
       () => ({
         save: handleSave,
         exportPdf: handleExportPdf,
-        print: () => window.print(),
+        print: handlePrint,
         toggleSearch: () => setShowSearch((s) => !s),
         toggleSidebar: () => setShowSidebar((s) => !s),
       }),
-      [handleSave, handleExportPdf]
+      [handleSave, handleExportPdf, handlePrint]
     );
 
     const renderedSlideWidth = useMemo(() => {
@@ -837,13 +868,13 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
                       onClick={() => setCurrentIdx(idx)}
                     >
                       <div className="thumb-canvas-wrap">
-                        <SlideCanvas
+                        <LazySlideThumb
                           slide={sl}
                           logicalWidth={pres.logicalWidth}
                           logicalHeight={pres.logicalHeight}
                           widthPt={pres.widthPt}
                           targetWidthPx={164}
-                          interactive={false}
+                          defaultVisible={idx < 8}
                         />
                       </div>
                       <div className="thumb-footer">
@@ -882,6 +913,7 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
                     widthPt={pres.widthPt}
                     targetWidthPx={renderedSlideWidth}
                     interactive={true}
+                    idPrefix="stage"
                   />
                 </div>
               )}
@@ -943,6 +975,7 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
                     widthPt={pres.widthPt}
                     targetWidthPx={presenterSlideWidth}
                     interactive={false}
+                    idPrefix="present"
                   />
                 </div>
               )}
@@ -1000,8 +1033,8 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
           </div>
         )}
 
-        {/* Print-only deck so Ctrl+P prints every slide cleanly */}
-        {pres && (
+        {/* On-demand print deck: mounted only while printing so normal viewing saves ~50% slide DOM */}
+        {isPrinting && pres && (
           <div className="pptx-print-deck">
             {pres.slides.map((sl, idx) => (
               <div key={idx} className="pptx-print-slide">
@@ -1012,6 +1045,7 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
                   widthPt={pres.widthPt}
                   targetWidthPx={960}
                   interactive={false}
+                  idPrefix="print"
                 />
               </div>
             ))}
@@ -1021,3 +1055,32 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
     );
   }
 );
+
+const LazySlideThumb: React.FC<{
+  slide: PptxSlide;
+  logicalWidth: number;
+  logicalHeight: number;
+  widthPt: number;
+  targetWidthPx: number;
+  defaultVisible: boolean;
+}> = React.memo(({ slide, logicalWidth, logicalHeight, widthPt, targetWidthPx, defaultVisible }) => {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const isVisible = useInViewport(wrapRef, "300px 0px", defaultVisible);
+  const targetHeightPx = Math.round((logicalHeight / Math.max(1, logicalWidth)) * targetWidthPx);
+
+  return (
+    <div ref={wrapRef} style={{ width: targetWidthPx, height: targetHeightPx }}>
+      {isVisible && (
+        <SlideCanvas
+          slide={slide}
+          logicalWidth={logicalWidth}
+          logicalHeight={logicalHeight}
+          widthPt={widthPt}
+          targetWidthPx={targetWidthPx}
+          interactive={false}
+          idPrefix="thumb"
+        />
+      )}
+    </div>
+  );
+});

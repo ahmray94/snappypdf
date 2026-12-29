@@ -33,26 +33,53 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
-      - name: Build Tauri Windows installers & publish release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__' }}
-          releaseName: "SnappyPDF ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__' }}"
-          releaseBody: |
-            ### Downloads
-            - **Setup Installer (`*-setup.exe`)** *(Recommended)* — Quick Windows installer, no admin rights required.
-            - **MSI Installer (`*.msi`)** — Standard Windows MSI installer.
-            - **Portable (`snappypdf.exe`)** — Single self-contained executable, run from anywhere or a USB drive.
-          releaseDraft: false
-          prerelease: false
+      - name: Build Tauri Windows installers & portable executable
+        run: npm run tauri build
 
-      - name: Attach portable snappypdf.exe to release
+      - name: Publish release assets to public releases repo (or current repo fallback)
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLIC_RELEASES_REPO: "ahmray94/snappypdf-releases"
         run: |
           $pkg = Get-Content package.json | ConvertFrom-Json
           $tag = if ($env:GITHUB_REF -like "refs/tags/*") { $env:GITHUB_REF_NAME } else { "v$($pkg.version)" }
-          gh release upload $tag "src-tauri/target/release/snappypdf.exe" --clobber
+
+          if ($env:RELEASES_TOKEN) {
+            $env:GH_TOKEN = $env:RELEASES_TOKEN
+            $targetRepo = $env:PUBLIC_RELEASES_REPO
+            Write-Host "Publishing $tag to public releases repo: $targetRepo"
+          } else {
+            $env:GH_TOKEN = $env:GITHUB_TOKEN
+            $targetRepo = $env:GITHUB_REPOSITORY
+            Write-Host "RELEASES_TOKEN not set; falling back to current repo: $targetRepo"
+          }
+
+          $assets = @()
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $msi = Get-ChildItem "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+          $portable = Get-Item "src-tauri/target/release/snappypdf.exe" -ErrorAction SilentlyContinue
+
+          if ($nsis) { $assets += $nsis.FullName }
+          if ($msi) { $assets += $msi.FullName }
+          if ($portable) { $assets += $portable.FullName }
+
+          if ($assets.Count -eq 0) {
+            throw "No built Windows artifacts found to publish!"
+          }
+
+          $notes = @(
+            '### Downloads (Windows 10 / 11 — 64-bit)',
+            '- **Setup Installer (`*-setup.exe`)** *(Recommended)* — Quick per-user Windows installer with automatic upgrades and Explorer right-click menu (no admin rights required).',
+            '- **MSI Installer (`*.msi`)** — Standard Windows MSI installer.',
+            '- **Portable (`snappypdf.exe`)** — Single self-contained executable, run from anywhere or a USB drive.'
+          ) -join "`n"
+
+          gh release view $tag --repo $targetRepo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists on $targetRepo; uploading assets with --clobber..."
+            gh release upload $tag @assets --repo $targetRepo --clobber
+          } else {
+            gh release create $tag @assets --repo $targetRepo --title "SnappyPDF $tag" --notes $notes
+          }

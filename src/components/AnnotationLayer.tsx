@@ -71,7 +71,7 @@ function pointsToSmoothSvgPath(pts: Point[], width: number, height: number): str
   return d;
 }
 
-export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
+export const AnnotationLayer: React.FC<AnnotationLayerProps> = React.memo(({
   pageId,
   width,
   height,
@@ -93,6 +93,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
   onSwitchTool,
 }) => {
   const layerRef = useRef<HTMLDivElement>(null);
+  const editingTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const measureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [draftPoints, setDraftPoints] = useState<Point[] | null>(null);
   const [activeGuides, setActiveGuides] = useState<SnapGuideLine[]>([]);
@@ -172,6 +173,17 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       setEditingTextId(forceEditId);
     }
   }, [forceEditId, annotations]);
+
+  useEffect(() => {
+    if (!editingTextId) return;
+    const raf = window.requestAnimationFrame(() => {
+      const el = editingTextareaRef.current;
+      if (el && document.activeElement !== el) {
+        el.focus();
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [editingTextId]);
   const [isErasingSwipe, setIsErasingSwipe] = useState(false);
   const [dragging, setDragging] = useState<{
     id: string;
@@ -1310,11 +1322,7 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
                 );
                 return (
                 <textarea
-                  ref={(el) => {
-                    if (el && document.activeElement !== el) {
-                      requestAnimationFrame(() => el.focus());
-                    }
-                  }}
+                  ref={editingTextareaRef}
                   autoFocus
                   rows={1}
                   wrap={liveDims.wraps ? "soft" : "off"}
@@ -1643,4 +1651,4 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = ({
       })}
     </div>
   );
-};
+});

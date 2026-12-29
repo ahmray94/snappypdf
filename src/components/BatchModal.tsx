@@ -10,11 +10,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { PDFDocument } from "pdf-lib";
 import { DocKind } from "../types/document";
 import {
   detectDocKind,
-  getExtension,
   getFileNameFromPath,
   listSupportedFilesInDir,
   pickFolder,
@@ -22,19 +20,7 @@ import {
   readFileBytes,
   writeFileBytes,
 } from "../utils/tauriBridge";
-import {
-  DEFAULT_FAX_SETTINGS,
-  canvasesToMultiPagePdfBytes,
-  decodeTiffBytes,
-  getEffectivePageDims,
-  imageBytesToTiffPage,
-  renderFaxPageToCanvas,
-} from "../utils/tiffIO";
-import { docxBytesToHtml } from "../utils/docxIO";
-import { evaluateAndFormatSheetCell, xlsxBytesToSheets } from "../utils/xlsxIO";
-import { plainTextToPdfBytes, pptxSlidesToPdfBytes, sheetsToPdfBytes, wordHtmlToPdfBytes } from "../utils/pdfExport";
-import { decodeTextBytes, markdownToHtml } from "../utils/textIO";
-import { parsePptxBytes } from "../utils/pptxIO";
+import { convertFileToPdfBytes } from "../utils/fileToPdf";
 
 interface BatchItem {
   id: string;
@@ -52,52 +38,7 @@ interface BatchModalProps {
 
 async function convertSingleItemToPdfBytes(item: BatchItem): Promise<Uint8Array> {
   const bytes = item.bytes || (item.path ? await readFileBytes(item.path) : new Uint8Array());
-  if (item.kind === "pdf") return bytes;
-
-  if (item.kind === "tiff") {
-    const pages = decodeTiffBytes(bytes);
-    const canvases: HTMLCanvasElement[] = pages.map((p) => {
-      const eff = getEffectivePageDims(p, DEFAULT_FAX_SETTINGS);
-      const c = document.createElement("canvas");
-      renderFaxPageToCanvas(p, DEFAULT_FAX_SETTINGS, c, eff.width, eff.height);
-      return c;
-    });
-    return await canvasesToMultiPagePdfBytes(canvases);
-  }
-
-  if (item.kind === "image") {
-    const p = await imageBytesToTiffPage(bytes, item.name);
-    return await canvasesToMultiPagePdfBytes([p.canvas]);
-  }
-
-  if (item.kind === "docx") {
-    const html = await docxBytesToHtml(bytes);
-    const base = item.name.replace(/\.docx$/i, "");
-    return await wordHtmlToPdfBytes(html, base);
-  }
-
-  if (item.kind === "xlsx") {
-    const sheets = xlsxBytesToSheets(bytes, getExtension(item.name) === "csv");
-    const base = item.name.replace(/\.(xlsx|xls|csv)$/i, "");
-    return await sheetsToPdfBytes(sheets, base, evaluateAndFormatSheetCell);
-  }
-
-  if (item.kind === "text") {
-    const text = decodeTextBytes(bytes, item.name);
-    const ext = getExtension(item.name);
-    const base = item.name.replace(/\.[^.]+$/, "");
-    if (ext === "md" || ext === "markdown") {
-      return await wordHtmlToPdfBytes(markdownToHtml(text), base);
-    }
-    return await plainTextToPdfBytes(text, base, ext === "json" || ext === "log");
-  }
-
-  if (item.kind === "pptx") {
-    const pres = await parsePptxBytes(bytes);
-    return await pptxSlidesToPdfBytes(pres);
-  }
-
-  throw new Error(`Unsupported file: ${item.name}`);
+  return await convertFileToPdfBytes(item.name, item.kind, bytes);
 }
 
 export const BatchModal: React.FC<BatchModalProps> = ({
@@ -172,6 +113,7 @@ export const BatchModal: React.FC<BatchModalProps> = ({
     if (items.length === 0 || busy) return;
     setBusy(true);
     try {
+      const { PDFDocument } = await import("pdf-lib");
       const combined = await PDFDocument.create();
       for (let i = 0; i < items.length; i++) {
         const item = items[i];

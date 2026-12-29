@@ -36,7 +36,7 @@ import {
   createXBoxStampMeta,
 } from "./StampModal";
 import { OcrModal } from "./OcrModal";
-import { EditorHandle } from "./PdfEditor";
+import { EditorHandle } from "../types/editor";
 import { canvasesWithOcrToSearchablePdfBytes, imageCanvasToPdfBytes } from "../utils/pdfExport";
 import {
   canvasToPngBytes,
@@ -141,7 +141,8 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
       setRedoStack((r) => [...r, annotations]);
       setAnnotations(last);
       setSelectedId(null);
-    }, [undoStack, annotations]);
+      onMarkDirty(true);
+    }, [undoStack, annotations, onMarkDirty]);
 
     const handleRedo = useCallback(() => {
       if (redoStack.length === 0) return;
@@ -150,7 +151,8 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
       setUndoStack((u) => [...u, annotations]);
       setAnnotations(next);
       setSelectedId(null);
-    }, [redoStack, annotations]);
+      onMarkDirty(true);
+    }, [redoStack, annotations, onMarkDirty]);
 
     useEffect(() => {
       if (!isFocused) return;
@@ -276,8 +278,10 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
       return () => vp.removeEventListener("wheel", onWheel);
     }, []);
 
-    // Load image bytes
+    // Load image bytes (always revokes Blob URL on load, error, or unmount)
     useEffect(() => {
+      let alive = true;
+      let revoked = false;
       const ext = getExtension(tab.title);
       const mime =
         ext === "png"
@@ -291,15 +295,29 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
           : "image/jpeg";
       const blob = new Blob([tab.bytes as unknown as BlobPart], { type: mime });
       const url = URL.createObjectURL(blob);
+      const safeRevoke = () => {
+        if (!revoked) {
+          revoked = true;
+          URL.revokeObjectURL(url);
+        }
+      };
       const img = new Image();
       img.onload = () => {
+        safeRevoke();
+        if (!alive) return;
         setImgEl(img);
         // Auto-fit nicely on screen
         const fitScale = Math.min(1, 860 / Math.max(img.naturalWidth, 1), 620 / Math.max(img.naturalHeight, 1));
         setScale(Number(Math.max(0.2, fitScale).toFixed(2)));
-        URL.revokeObjectURL(url);
+      };
+      img.onerror = () => {
+        safeRevoke();
       };
       img.src = url;
+      return () => {
+        alive = false;
+        safeRevoke();
+      };
     }, [tab.bytes]);
 
     const isSwapped = rotation % 180 !== 0;

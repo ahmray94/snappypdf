@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -49,7 +50,8 @@ import {
   createXBoxStampMeta,
 } from "./StampModal";
 import { OcrModal } from "./OcrModal";
-import { EditorHandle } from "./PdfEditor";
+import { EditorHandle } from "../types/editor";
+import { useInViewport } from "../hooks/useInViewport";
 import {
   DEFAULT_FAX_SETTINGS,
   DecodedTiffPage,
@@ -234,10 +236,14 @@ async function burnAnnotationsOntoCanvas(
   return out;
 }
 
+const EMPTY_TIFF_ANNOTATIONS: Annotation[] = [];
+
 const TiffThumb: React.FC<{ entry: TiffPageEntry }> = React.memo(({ entry }) => {
   const ref = useRef<HTMLCanvasElement>(null);
+  const isVisible = useInViewport(ref, "300px 0px", false);
 
   useEffect(() => {
+    if (!isVisible) return;
     const canvas = ref.current;
     if (!canvas) return;
     const eff = getEffectivePageDims(entry.source, entry.settings);
@@ -245,9 +251,9 @@ const TiffThumb: React.FC<{ entry: TiffPageEntry }> = React.memo(({ entry }) => 
     const tw = Math.max(24, Math.round(eff.width * thumbScale));
     const th = Math.max(24, Math.round(eff.height * thumbScale));
     renderFaxPageToCanvas(entry.source, entry.settings, canvas, tw, th);
-  }, [entry.source, entry.settings]);
+  }, [isVisible, entry.source, entry.settings]);
 
-  return <canvas ref={ref} style={{ display: "block" }} />;
+  return <canvas ref={ref} style={{ display: "block", minWidth: 92, minHeight: 118 }} />;
 });
 
 interface TiffPageCardProps {
@@ -296,8 +302,10 @@ const TiffPageCard: React.FC<TiffPageCardProps> = React.memo(
     onDelete,
     onSwitchTool,
   }) => {
+    const frameRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const cropStartRef = useRef<{ sx: number; sy: number } | null>(null);
+    const isVisible = useInViewport(frameRef, "800px 0px", index < 2);
 
     const eff = getEffectivePageDims(entry.source, entry.settings);
     // Normalize large 200/300 DPI fax pages to a comfortable ~780px display width at 100% zoom
@@ -308,11 +316,19 @@ const TiffPageCard: React.FC<TiffPageCardProps> = React.memo(
     useEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
+      if (!isVisible) {
+        if (canvas.width > 0 || canvas.height > 0) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+        return;
+      }
       renderFaxPageToCanvas(entry.source, entry.settings, canvas, dispW, dispH);
-    }, [entry.source, entry.settings, dispW, dispH]);
+    }, [isVisible, entry.source, entry.settings, dispW, dispH]);
 
     return (
       <div
+        ref={frameRef}
         id={`tiff-page-${entry.id}`}
         className="pdf-page-frame"
         style={{ width: dispW, height: dispH, position: "relative" }}
@@ -453,18 +469,58 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
     const dragIndexRef = useRef<number | null>(null);
     const viewportRef = useRef<HTMLDivElement>(null);
 
-    // Ctrl + Mouse Wheel smooth zoom
+    // Ctrl + Mouse Wheel smooth zoom (rAF-coalesced)
     useEffect(() => {
       const vp = viewportRef.current;
       if (!vp) return;
+      let pendingDelta = 0;
+      let rafId: number | null = null;
       const onWheel = (e: WheelEvent) => {
         if (!e.ctrlKey && !e.metaKey) return;
         e.preventDefault();
-        const delta = e.deltaY < 0 ? 0.12 : -0.12;
-        setScale((v) => Math.max(0.3, Math.min(3.5, Number((v + delta).toFixed(2)))));
+        pendingDelta += e.deltaY < 0 ? 0.12 : -0.12;
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          const d = pendingDelta;
+          pendingDelta = 0;
+          setScale((v) => Math.max(0.3, Math.min(3.5, Number((v + d).toFixed(2)))));
+        });
       };
       vp.addEventListener("wheel", onWheel, { passive: false });
-      return () => vp.removeEventListener("wheel", onWheel);
+      return () => {
+        vp.removeEventListener("wheel", onWheel);
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+      };
+    }, []);
+
+    const pagesRef = useRef(pages);
+    const annotationsRef = useRef(annotations);
+    const undoStackRef = useRef(undoStack);
+    const redoStackRef = useRef(redoStack);
+    const activePageIdRef = useRef(activePageId);
+    pagesRef.current = pages;
+    annotationsRef.current = annotations;
+    undoStackRef.current = undoStack;
+    redoStackRef.current = redoStack;
+    activePageIdRef.current = activePageId;
+
+    // Release full-res decoded TIFF canvas backing stores when this tab unmounts
+    useEffect(() => {
+      return () => {
+        const seen = new Set<HTMLCanvasElement>();
+        for (const p of pagesRef.current) seen.add(p.source.canvas);
+        for (const snap of undoStackRef.current) {
+          for (const p of snap.pages) seen.add(p.source.canvas);
+        }
+        for (const snap of redoStackRef.current) {
+          for (const p of snap.pages) seen.add(p.source.canvas);
+        }
+        seen.forEach((c) => {
+          c.width = 0;
+          c.height = 0;
+        });
+      };
     }, []);
 
     // Decode TIFF / Fax pages on mount
@@ -491,30 +547,79 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
     }, [tab.id]);
 
     const pushHistory = useCallback(() => {
-      setUndoStack((prev) => [...prev.slice(-30), { pages, annotations }]);
+      const snap = { pages: pagesRef.current, annotations: annotationsRef.current };
+      setUndoStack((prev) => [...prev.slice(-15), snap]);
       setRedoStack([]);
       onMarkDirty(true);
-    }, [pages, annotations, onMarkDirty]);
+    }, [onMarkDirty]);
 
     const handleUndo = useCallback(() => {
-      if (undoStack.length === 0) return;
-      const last = undoStack[undoStack.length - 1];
+      const stack = undoStackRef.current;
+      if (stack.length === 0) return;
+      const last = stack[stack.length - 1];
       setUndoStack((prev) => prev.slice(0, -1));
-      setRedoStack((r) => [...r, { pages, annotations }]);
+      setRedoStack((r) => [...r, { pages: pagesRef.current, annotations: annotationsRef.current }]);
       setPages(last.pages);
       setAnnotations(last.annotations);
       setSelectedId(null);
-    }, [undoStack, pages, annotations]);
+      onMarkDirty(true);
+    }, [onMarkDirty]);
 
     const handleRedo = useCallback(() => {
-      if (redoStack.length === 0) return;
-      const next = redoStack[redoStack.length - 1];
+      const stack = redoStackRef.current;
+      if (stack.length === 0) return;
+      const next = stack[stack.length - 1];
       setRedoStack((prev) => prev.slice(0, -1));
-      setUndoStack((u) => [...u, { pages, annotations }]);
+      setUndoStack((u) => [...u, { pages: pagesRef.current, annotations: annotationsRef.current }]);
       setPages(next.pages);
       setAnnotations(next.annotations);
       setSelectedId(null);
-    }, [redoStack, pages, annotations]);
+      onMarkDirty(true);
+    }, [onMarkDirty]);
+
+    const annotationsByPage = useMemo(() => {
+      const map = new Map<string, Annotation[]>();
+      for (const ann of annotations) {
+        const list = map.get(ann.pageId);
+        if (list) list.push(ann);
+        else map.set(ann.pageId, [ann]);
+      }
+      return map;
+    }, [annotations]);
+
+    const handleAddTiffAnnotation = useCallback(
+      (ann: Annotation) => {
+        pushHistory();
+        setAnnotations((prev) => [...prev, ann]);
+      },
+      [pushHistory]
+    );
+
+    const handleUpdateTiffAnnotation = useCallback(
+      (id: string, patch: Partial<Annotation>, record = true) => {
+        if (record) pushHistory();
+        else onMarkDirty(true);
+        setAnnotations((prev) =>
+          prev.map((a) => (a.id === id ? ({ ...a, ...patch } as Annotation) : a))
+        );
+      },
+      [pushHistory, onMarkDirty]
+    );
+
+    const handleDeleteTiffAnnotation = useCallback(
+      (id: string) => {
+        pushHistory();
+        setAnnotations((prev) => prev.filter((a) => a.id !== id));
+        setSelectedId((cur) => (cur === id ? null : cur));
+      },
+      [pushHistory]
+    );
+
+    const handleActivateTiffPage = useCallback((pageId: string) => {
+      if (activePageIdRef.current !== pageId) {
+        setActivePageId(pageId);
+      }
+    }, []);
 
     const activeIdx = Math.max(
       0,
@@ -1420,14 +1525,14 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
 
           <div ref={viewportRef} className="pdf-viewport">
             {pages.map((entry, idx) => (
-              <div key={entry.id} onMouseEnter={() => setActivePageId(entry.id)}>
+              <div key={entry.id} onPointerDown={() => handleActivateTiffPage(entry.id)}>
                 <TiffPageCard
                   entry={entry}
                   index={idx}
                   scale={scale}
                   tool={tool}
                   style={style}
-                  annotations={annotations.filter((a) => a.pageId === entry.id)}
+                  annotations={annotationsByPage.get(entry.id) || EMPTY_TIFF_ANNOTATIONS}
                   selectedId={selectedId}
                   pendingStampUrl={pendingStampUrl}
                   pendingStampMeta={pendingStampMeta}
@@ -1438,22 +1543,9 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
                   onCropChange={setCropRect}
                   onBeginTransform={pushHistory}
                   onSelect={setSelectedId}
-                  onAdd={(ann) => {
-                    pushHistory();
-                    setAnnotations((prev) => [...prev, ann]);
-                  }}
-                  onUpdate={(id, patch, record = true) => {
-                    if (record) pushHistory();
-                    else onMarkDirty(true);
-                    setAnnotations((prev) =>
-                      prev.map((a) => (a.id === id ? ({ ...a, ...patch } as Annotation) : a))
-                    );
-                  }}
-                  onDelete={(id) => {
-                    pushHistory();
-                    setAnnotations((prev) => prev.filter((a) => a.id !== id));
-                    setSelectedId((cur) => (cur === id ? null : cur));
-                  }}
+                  onAdd={handleAddTiffAnnotation}
+                  onUpdate={handleUpdateTiffAnnotation}
+                  onDelete={handleDeleteTiffAnnotation}
                   onSwitchTool={setTool}
                 />
               </div>

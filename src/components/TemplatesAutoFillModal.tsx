@@ -81,6 +81,14 @@ export const TemplatesAutoFillModal: React.FC<TemplatesAutoFillModalProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose]);
 
+  const savedTimerRef = React.useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    };
+  }, []);
+
   const updateProfile = <K extends keyof OfficeAutoFillProfile>(
     key: K,
     val: OfficeAutoFillProfile[K]
@@ -91,7 +99,11 @@ export const TemplatesAutoFillModal: React.FC<TemplatesAutoFillModalProps> = ({
       return next;
     });
     setSavedNotice(true);
-    window.setTimeout(() => setSavedNotice(false), 1200);
+    if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = window.setTimeout(() => {
+      savedTimerRef.current = null;
+      setSavedNotice(false);
+    }, 1200);
   };
 
   const handleOpenBuiltIn = async (tpl: BuiltInTemplateMeta) => {

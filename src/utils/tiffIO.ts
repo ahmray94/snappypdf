@@ -1,5 +1,6 @@
 import UTIF, { IFD } from "utif";
 import { PDFDocument } from "pdf-lib";
+import { canvasToImageBytes } from "./binaryUtils";
 
 export interface DecodedTiffPage {
   id: string;
@@ -100,8 +101,7 @@ export function decodeTiffBytes(bytes: Uint8Array): DecodedTiffPage[] {
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext("2d")!;
-      const clamped = new Uint8ClampedArray(rgba.length);
-      clamped.set(rgba);
+      const clamped = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
       const imgData = new ImageData(clamped, w, h);
       ctx.putImageData(imgData, 0, 0);
 
@@ -275,21 +275,21 @@ export function renderFaxPageToCanvas(
 
 // Standards-compliant TIFF PackBits RLE compressor (Compression = 32773)
 function packBitsEncode(src: Uint8Array): Uint8Array {
-  const out: number[] = [];
-  let i = 0;
   const n = src.length;
+  // Worst-case PackBits expansion adds 1 header byte per 128 literal bytes
+  const out = new Uint8Array(n + Math.ceil(n / 128) + 4);
+  let pos = 0;
+  let i = 0;
   while (i < n) {
-    // Check for run of identical bytes (min length 3)
     let runLen = 1;
     while (i + runLen < n && runLen < 128 && src[i + runLen] === src[i]) {
       runLen++;
     }
     if (runLen >= 3) {
-      out.push((257 - runLen) & 0xff);
-      out.push(src[i]);
+      out[pos++] = (257 - runLen) & 0xff;
+      out[pos++] = src[i];
       i += runLen;
     } else {
-      // Literal sequence until a run of 3+ or max 128 bytes
       const litStart = i;
       let litLen = 0;
       while (i < n && litLen < 128) {
@@ -297,13 +297,13 @@ function packBitsEncode(src: Uint8Array): Uint8Array {
         i++;
         litLen++;
       }
-      out.push((litLen - 1) & 0xff);
+      out[pos++] = (litLen - 1) & 0xff;
       for (let k = 0; k < litLen; k++) {
-        out.push(src[litStart + k]);
+        out[pos++] = src[litStart + k];
       }
     }
   }
-  return new Uint8Array(out);
+  return out.subarray(0, pos);
 }
 
 /**
@@ -454,12 +454,7 @@ export async function canvasesToMultiPagePdfBytes(canvases: HTMLCanvasElement[])
   const pdfDoc = await PDFDocument.create();
 
   for (const canvas of canvases) {
-    const dataUrl = canvas.toDataURL("image/png");
-    const base64 = dataUrl.split(",")[1] || "";
-    const bin = atob(base64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-
+    const bytes = await canvasToImageBytes(canvas, "image/png");
     const img = await pdfDoc.embedPng(bytes);
     const isLandscape = img.width > img.height;
     const pageW = isLandscape ? 792 : 612;

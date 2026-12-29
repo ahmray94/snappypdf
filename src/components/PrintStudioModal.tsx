@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import * as pdfjsLib from "pdfjs-dist";
+import { pdfjsLib } from "../utils/pdfjsInit";
 import {
   ChevronLeft,
   ChevronRight,

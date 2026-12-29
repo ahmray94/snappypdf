@@ -36,7 +36,7 @@ import {
   X,
 } from "lucide-react";
 import { DocumentTab } from "../types/document";
-import { EditorHandle } from "./PdfEditor";
+import { EditorHandle } from "../types/editor";
 import { docxBytesToHtml, htmlToDocxBytes } from "../utils/docxIO";
 import { wordHtmlToPdfBytes } from "../utils/pdfExport";
 import { pickOpenFiles, pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
@@ -111,11 +111,31 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
     const [replaceQuery, setReplaceQuery] = useState("");
     const [matchCount, setMatchCount] = useState(0);
 
-    const updateCounts = useCallback(() => {
-      const text = editorRef.current?.innerText || "";
+    const countTimerRef = useRef<number | null>(null);
+
+    const updateCountsNow = useCallback(() => {
+      const text = editorRef.current?.textContent || "";
       const trimmed = text.trim();
       setWordCount(trimmed ? trimmed.split(/\s+/).length : 0);
       setCharCount(text.replace(/\r?\n/g, "").length);
+    }, []);
+
+    const updateCounts = useCallback(() => {
+      if (countTimerRef.current !== null) {
+        window.clearTimeout(countTimerRef.current);
+      }
+      countTimerRef.current = window.setTimeout(() => {
+        countTimerRef.current = null;
+        updateCountsNow();
+      }, 200);
+    }, [updateCountsNow]);
+
+    useEffect(() => {
+      return () => {
+        if (countTimerRef.current !== null) {
+          window.clearTimeout(countTimerRef.current);
+        }
+      };
     }, []);
 
     const detectSelectionContext = useCallback(() => {
@@ -155,7 +175,7 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
           if (!alive) return;
           if (editorRef.current) {
             editorRef.current.innerHTML = html;
-            updateCounts();
+            updateCountsNow();
           }
         } catch (err) {
           onNotify(`Could not open Word file: ${String(err)}`);

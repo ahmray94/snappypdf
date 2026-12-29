@@ -1,11 +1,16 @@
 import {
+  PDFCheckBox,
   PDFDocument,
+  PDFDropdown,
+  PDFFont,
+  PDFOptionList,
+  PDFPage,
+  PDFRadioGroup,
+  PDFTextField,
   StandardFonts,
   rgb,
   degrees,
   LineCapStyle,
-  PDFFont,
-  PDFPage,
 } from "pdf-lib";
 import {
   Annotation,
@@ -17,6 +22,7 @@ import {
   WatermarkConfig,
 } from "../types/document";
 import { PptxPresentation } from "./pptxIO";
+import { canvasToImageBytes, dataUrlToBytes as decodeDataUrlBytes } from "./binaryUtils";
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace("#", "").trim();
@@ -54,14 +60,10 @@ function sanitizeWinAnsi(text: string): string {
 }
 
 function dataUrlToBytes(dataUrl: string): { bytes: Uint8Array; isPng: boolean } {
-  const isPng = dataUrl.startsWith("data:image/png");
-  const base64 = dataUrl.split(",")[1] || "";
-  const bin = atob(base64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return { bytes, isPng };
+  return {
+    bytes: decodeDataUrlBytes(dataUrl),
+    isPng: dataUrl.startsWith("data:image/png"),
+  };
 }
 
 async function getEmbeddedFont(
@@ -406,22 +408,20 @@ function applyFormValuesToPdfDoc(
       try {
         const field = form.getFieldMaybe(fieldName);
         if (!field) continue;
-        const ctorName = field.constructor.name;
-        if (ctorName === "PDFTextField") {
-          form.getTextField(fieldName).setText(String(val ?? ""));
-        } else if (ctorName === "PDFCheckBox") {
-          const cb = form.getCheckBox(fieldName);
-          if (val === true || val === "true" || val === "Yes" || val === "On") cb.check();
-          else cb.uncheck();
-        } else if (ctorName === "PDFDropdown") {
+        if (field instanceof PDFTextField) {
+          field.setText(String(val ?? ""));
+        } else if (field instanceof PDFCheckBox) {
+          if (val === true || val === "true" || val === "Yes" || val === "On") field.check();
+          else field.uncheck();
+        } else if (field instanceof PDFDropdown) {
           const s = String(val ?? "");
-          if (s) form.getDropdown(fieldName).select(s);
-        } else if (ctorName === "PDFOptionList") {
+          if (s) field.select(s);
+        } else if (field instanceof PDFOptionList) {
           const s = String(val ?? "");
-          if (s) form.getOptionList(fieldName).select(s);
-        } else if (ctorName === "PDFRadioGroup") {
+          if (s) field.select(s);
+        } else if (field instanceof PDFRadioGroup) {
           const s = String(val ?? "");
-          if (s) form.getRadioGroup(fieldName).select(s);
+          if (s) field.select(s);
         }
       } catch {
         // Ignore individual field mismatches gracefully
@@ -519,6 +519,12 @@ export async function buildEditedPdfBytes(
   const fontCache = new Map<string, PDFFont>();
   const mainBytes = sources.get("main");
   const totalPages = pageSpecs.length;
+  const annsByPage = new Map<string, Annotation[]>();
+  for (const ann of annotations) {
+    const list = annsByPage.get(ann.pageId);
+    if (list) list.push(ann);
+    else annsByPage.set(ann.pageId, [ann]);
+  }
 
   // Fast path: if all pages come from "main" in original order and we want to keep editable AcroForms intact
   const isUnmodifiedMainOrder =
@@ -549,8 +555,8 @@ export async function buildEditedPdfBytes(
         if (pageNumbers?.enabled) {
           await drawPageNumberOnPage(doc, page, i, totalPages, pageNumbers, fontCache);
         }
-        const pageAnns = annotations.filter((a) => a.pageId === spec.id);
-        if (pageAnns.length > 0) {
+        const pageAnns = annsByPage.get(spec.id);
+        if (pageAnns && pageAnns.length > 0) {
           await drawAnnotationsOnPage(doc, page, pageAnns, fontCache);
         }
       }
@@ -599,8 +605,8 @@ export async function buildEditedPdfBytes(
       await drawPageNumberOnPage(outDoc, page, i, totalPages, pageNumbers, fontCache);
     }
 
-    const pageAnns = annotations.filter((a) => a.pageId === spec.id);
-    if (pageAnns.length > 0) {
+    const pageAnns = annsByPage.get(spec.id);
+    if (pageAnns && pageAnns.length > 0) {
       await drawAnnotationsOnPage(outDoc, page, pageAnns, fontCache);
     }
   }
@@ -655,8 +661,7 @@ export async function compressCanvasesToPdfBytes(
   const fontCache = new Map<string, PDFFont>();
 
   for (const item of items) {
-    const dataUrl = item.canvas.toDataURL("image/jpeg", jpegQuality);
-    const { bytes } = dataUrlToBytes(dataUrl);
+    const bytes = await canvasToImageBytes(item.canvas, "image/jpeg", jpegQuality);
     const img = await pdfDoc.embedJpg(bytes);
     const page = pdfDoc.addPage([item.pageWidthPt, item.pageHeightPt]);
     page.drawImage(img, {
@@ -676,6 +681,50 @@ export async function compressCanvasesToPdfBytes(
   return await pdfDoc.save({ useObjectStreams: true });
 }
 
+/**
+ * Streaming PDF compression: renders and embeds one page at a time, releasing
+ * each canvas immediately so peak RAM stays flat even on 100+ page documents.
+ */
+export async function streamCompressPdfToBytes(
+  pageCount: number,
+  renderNextPage: (pageIndex: number) => Promise<{
+    canvas: HTMLCanvasElement;
+    pageWidthPt: number;
+    pageHeightPt: number;
+    ocrLines?: OcrLineResult[];
+  }>,
+  jpegQuality: number
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const fontCache = new Map<string, PDFFont>();
+
+  for (let i = 0; i < pageCount; i++) {
+    const item = await renderNextPage(i);
+    try {
+      const bytes = await canvasToImageBytes(item.canvas, "image/jpeg", jpegQuality);
+      const img = await pdfDoc.embedJpg(bytes);
+      const page = pdfDoc.addPage([item.pageWidthPt, item.pageHeightPt]);
+      page.drawImage(img, {
+        x: 0,
+        y: 0,
+        width: item.pageWidthPt,
+        height: item.pageHeightPt,
+      });
+      if (item.ocrLines && item.ocrLines.length > 0) {
+        await drawInvisibleOcrLayer(pdfDoc, page, item.ocrLines, fontCache);
+      }
+    } finally {
+      item.canvas.width = 0;
+      item.canvas.height = 0;
+    }
+  }
+
+  if (pdfDoc.getPageCount() === 0) {
+    pdfDoc.addPage([612, 792]);
+  }
+  return await pdfDoc.save({ useObjectStreams: true });
+}
+
 export async function canvasesWithOcrToSearchablePdfBytes(
   items: Array<{ canvas: HTMLCanvasElement; ocrLines?: OcrLineResult[] }>
 ): Promise<Uint8Array> {
@@ -683,8 +732,7 @@ export async function canvasesWithOcrToSearchablePdfBytes(
   const fontCache = new Map<string, PDFFont>();
 
   for (const item of items) {
-    const dataUrl = item.canvas.toDataURL("image/png");
-    const { bytes } = dataUrlToBytes(dataUrl);
+    const bytes = await canvasToImageBytes(item.canvas, "image/png");
     const img = await pdfDoc.embedPng(bytes);
 
     const isLandscape = img.width > img.height;

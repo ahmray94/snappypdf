@@ -1,5 +1,6 @@
-import * as pdfjsLib from "pdfjs-dist";
+import { pdfjsLib } from "./pdfjsInit";
 import { PDFDocument } from "pdf-lib";
+import { dataUrlToBytes } from "./binaryUtils";
 
 export interface TextDiffLine {
   kind: "same" | "added" | "removed";
@@ -150,24 +151,25 @@ export function renderPixelDiffOverlay(
   const w = Math.max(canvasA?.width || 0, canvasB?.width || 0, 1);
   const h = Math.max(canvasA?.height || 0, canvasB?.height || 0, 1);
 
-  const normA = document.createElement("canvas");
-  normA.width = w;
-  normA.height = h;
-  const ctxA = normA.getContext("2d", { willReadFrequently: true })!;
-  ctxA.fillStyle = "#ffffff";
-  ctxA.fillRect(0, 0, w, h);
-  if (canvasA) ctxA.drawImage(canvasA, 0, 0);
+  const readPixels = (src: HTMLCanvasElement | null): Uint8ClampedArray => {
+    if (src && src.width === w && src.height === h) {
+      return src.getContext("2d", { willReadFrequently: true })!.getImageData(0, 0, w, h).data;
+    }
+    const norm = document.createElement("canvas");
+    norm.width = w;
+    norm.height = h;
+    const ctx = norm.getContext("2d", { willReadFrequently: true })!;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    if (src) ctx.drawImage(src, 0, 0);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    norm.width = 0;
+    norm.height = 0;
+    return data;
+  };
 
-  const normB = document.createElement("canvas");
-  normB.width = w;
-  normB.height = h;
-  const ctxB = normB.getContext("2d", { willReadFrequently: true })!;
-  ctxB.fillStyle = "#ffffff";
-  ctxB.fillRect(0, 0, w, h);
-  if (canvasB) ctxB.drawImage(canvasB, 0, 0);
-
-  const dataA = ctxA.getImageData(0, 0, w, h).data;
-  const dataB = ctxB.getImageData(0, 0, w, h).data;
+  const dataA = readPixels(canvasA);
+  const dataB = readPixels(canvasB);
 
   const out = document.createElement("canvas");
   out.width = w;
@@ -262,6 +264,22 @@ export async function compareTwoPdfBytes(
       const hasChanges =
         !existsInA || !existsInB || changedPercent >= 0.15 || addedCount > 0 || removedCount > 0;
 
+      const previewAUrl = canvasA ? canvasA.toDataURL("image/jpeg", 0.86) : null;
+      const previewBUrl = canvasB ? canvasB.toDataURL("image/jpeg", 0.86) : null;
+      const overlayUrl = overlayCanvas.toDataURL("image/jpeg", 0.9);
+
+      // Release intermediate GPU canvas backing stores immediately after encoding each page
+      if (canvasA) {
+        canvasA.width = 0;
+        canvasA.height = 0;
+      }
+      if (canvasB) {
+        canvasB.width = 0;
+        canvasB.height = 0;
+      }
+      overlayCanvas.width = 0;
+      overlayCanvas.height = 0;
+
       results.push({
         pageNumber: p,
         existsInA,
@@ -271,9 +289,9 @@ export async function compareTwoPdfBytes(
         addedCount,
         removedCount,
         textDiff,
-        previewAUrl: canvasA ? canvasA.toDataURL("image/jpeg", 0.86) : null,
-        previewBUrl: canvasB ? canvasB.toDataURL("image/jpeg", 0.86) : null,
-        overlayUrl: overlayCanvas.toDataURL("image/jpeg", 0.9),
+        previewAUrl,
+        previewBUrl,
+        overlayUrl,
       });
     }
   } finally {
@@ -289,10 +307,7 @@ export async function buildCompareReportPdfBytes(
 ): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   for (const r of results) {
-    const b64 = r.overlayUrl.split(",")[1] || "";
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const bytes = dataUrlToBytes(r.overlayUrl);
     const img = await doc.embedJpg(bytes);
     const isLandscape = img.width > img.height;
     const pageW = isLandscape ? 792 : 612;

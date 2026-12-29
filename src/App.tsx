@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDownCircle,
   ArrowLeftRight,
@@ -23,41 +23,20 @@ import {
   X,
 } from "lucide-react";
 import { DocumentTab, RecentFile, SheetData, UpdateCheckResult } from "./types/document";
+import { DropInsertPosition, EditorHandle, PendingDropItem } from "./types/editor";
 import { HomeScreen } from "./components/HomeScreen";
-import { BatchModal } from "./components/BatchModal";
-import { ScanModal } from "./components/ScanModal";
-import { UpdateModal } from "./components/UpdateModal";
 import { ConfirmModal } from "./components/ConfirmModal";
-import { DropMergeModal, PendingDropItem } from "./components/DropMergeModal";
-import { AppearanceModal } from "./components/AppearanceModal";
-import { CommandPaletteModal } from "./components/CommandPaletteModal";
-import { HelpGuideModal } from "./components/HelpGuideModal";
-import { ComparePdfModal } from "./components/ComparePdfModal";
-import { TemplatesAutoFillModal } from "./components/TemplatesAutoFillModal";
-import { EditorHandle, PdfEditor } from "./components/PdfEditor";
-import { TiffFaxEditor } from "./components/TiffFaxEditor";
-import { ImageEditor } from "./components/ImageEditor";
-import { WordEditor } from "./components/WordEditor";
-import { ExcelEditor } from "./components/ExcelEditor";
-import { TextEditor } from "./components/TextEditor";
-import { PowerPointViewer } from "./components/PowerPointViewer";
-import { createBlankPdfBytes } from "./utils/pdfExport";
-import { PDFDocument } from "pdf-lib";
+import { TabPane } from "./components/TabPane";
 import {
-  DropInsertPosition,
-  convertFileToPdfBytes,
   loadDropAutoMerge,
   loadDropInsertPosition,
   naturalSortByName,
   saveDropAutoMerge,
   saveDropInsertPosition,
-} from "./utils/fileToPdf";
-import {
-  CustomSavedTemplate,
-  bytesToBase64,
-  saveCustomTemplate,
-} from "./utils/templatesAndAutofill";
-import { padColWidths, padSheetRows } from "./utils/xlsxIO";
+} from "./utils/dropPrefs";
+import type { CustomSavedTemplate } from "./utils/templatesAndAutofill";
+import { bytesToBase64 } from "./utils/binaryUtils";
+import { padColWidths, padSheetRows } from "./utils/sheetCore";
 import {
   SessionTabRecord,
   loadSessionManifest,
@@ -92,6 +71,34 @@ import {
   subscribeFileDrop,
   subscribeWindowCloseRequested,
 } from "./utils/tauriBridge";
+
+const BatchModal = lazy(() =>
+  import("./components/BatchModal").then((m) => ({ default: m.BatchModal }))
+);
+const ScanModal = lazy(() =>
+  import("./components/ScanModal").then((m) => ({ default: m.ScanModal }))
+);
+const UpdateModal = lazy(() =>
+  import("./components/UpdateModal").then((m) => ({ default: m.UpdateModal }))
+);
+const DropMergeModal = lazy(() =>
+  import("./components/DropMergeModal").then((m) => ({ default: m.DropMergeModal }))
+);
+const AppearanceModal = lazy(() =>
+  import("./components/AppearanceModal").then((m) => ({ default: m.AppearanceModal }))
+);
+const CommandPaletteModal = lazy(() =>
+  import("./components/CommandPaletteModal").then((m) => ({ default: m.CommandPaletteModal }))
+);
+const HelpGuideModal = lazy(() =>
+  import("./components/HelpGuideModal").then((m) => ({ default: m.HelpGuideModal }))
+);
+const ComparePdfModal = lazy(() =>
+  import("./components/ComparePdfModal").then((m) => ({ default: m.ComparePdfModal }))
+);
+const TemplatesAutoFillModal = lazy(() =>
+  import("./components/TemplatesAutoFillModal").then((m) => ({ default: m.TemplatesAutoFillModal }))
+);
 
 function tabUid(): string {
   return "tab-" + Math.random().toString(36).slice(2, 9) + Date.now().toString(36);
@@ -151,7 +158,12 @@ export default function App() {
   const updatingExitRef = useRef(false);
   const workspaceRef = useRef<HTMLElement>(null);
   const draggingSplitRef = useRef(false);
+  const splitDragRafRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const editVersionMapRef = useRef<Map<string, number>>(new Map());
+  const persistedVersionMapRef = useRef<Map<string, number>>(new Map());
+  const persistedRecordMapRef = useRef<Map<string, SessionTabRecord>>(new Map());
+  const persistPromiseRef = useRef<Promise<void> | null>(null);
 
   tabsRef.current = tabs;
   activeTabIdRef.current = activeTabId;
@@ -169,14 +181,20 @@ export default function App() {
     saveAppearance(appearance);
   }, [appearance]);
 
-  // Dragging split divider
+  // Dragging split divider (rAF-throttled to avoid 60fps workspace re-renders)
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!draggingSplitRef.current || !workspaceRef.current) return;
-      const rect = workspaceRef.current.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      setSplitRatio(Math.max(25, Math.min(75, pct)));
+      const clientX = e.clientX;
+      if (splitDragRafRef.current !== null) return;
+      splitDragRafRef.current = window.requestAnimationFrame(() => {
+        splitDragRafRef.current = null;
+        if (!workspaceRef.current) return;
+        const rect = workspaceRef.current.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const pct = ((clientX - rect.left) / rect.width) * 100;
+        setSplitRatio(Math.max(25, Math.min(75, pct)));
+      });
     };
     const onUp = () => {
       draggingSplitRef.current = false;
@@ -186,13 +204,22 @@ export default function App() {
     return () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      if (splitDragRafRef.current !== null) {
+        window.cancelAnimationFrame(splitDragRafRef.current);
+        splitDragRafRef.current = null;
+      }
     };
   }, []);
 
   const persistWorkspaceSession = useCallback(
-    async (opts?: { excludeDirty?: boolean }) => {
+    async (opts?: { excludeDirty?: boolean; forceDrafts?: boolean; layoutOnly?: boolean }) => {
       if (!sessionRestoredRef.current) return;
-      try {
+      if (persistPromiseRef.current) {
+        if (!opts?.forceDrafts) return;
+        // Wait for any in-flight checkpoint to finish before forcing a final draft flush
+        await persistPromiseRef.current.catch(() => {});
+      }
+      const run = (async () => {
         const currentTabs = tabsRef.current;
         const records: SessionTabRecord[] = [];
         const keepBlobs: string[] = [];
@@ -202,13 +229,36 @@ export default function App() {
 
           // Clean saved file on disk: remember path only (no duplicate blob needed)
           if (!t.dirty && t.path) {
-            records.push({
+            const rec: SessionTabRecord = {
               id: t.id,
               title: t.title,
               path: t.path,
               kind: t.kind,
               dirty: false,
-            });
+            };
+            records.push(rec);
+            persistedRecordMapRef.current.set(t.id, rec);
+            continue;
+          }
+
+          const currentVer = editVersionMapRef.current.get(t.id) ?? 0;
+          const lastSavedVer = persistedVersionMapRef.current.get(t.id);
+          const cachedRec = persistedRecordMapRef.current.get(t.id);
+
+          // Skip expensive PDF/TIFF/Image re-serialization when tab hasn't changed since last checkpoint
+          if (
+            !opts?.forceDrafts &&
+            cachedRec &&
+            (opts?.layoutOnly || lastSavedVer === currentVer)
+          ) {
+            const updatedRec: SessionTabRecord = {
+              ...cachedRec,
+              title: t.title,
+              path: t.path,
+              dirty: t.dirty,
+            };
+            records.push(updatedRec);
+            if (updatedRec.blobId) keepBlobs.push(updatedRec.blobId);
             continue;
           }
 
@@ -216,55 +266,62 @@ export default function App() {
           const handle = editorRefs.current.get(t.id);
           const draft = handle?.getSessionDraft ? await handle.getSessionDraft() : null;
 
+          let rec: SessionTabRecord | null = null;
           if (draft?.draftHtml !== undefined) {
-            records.push({
+            rec = {
               id: t.id,
               title: t.title,
               path: t.path,
               kind: t.kind,
               dirty: t.dirty,
               draftHtml: draft.draftHtml,
-            });
+            };
           } else if (draft?.draftSheets !== undefined) {
-            records.push({
+            rec = {
               id: t.id,
               title: t.title,
               path: t.path,
               kind: t.kind,
               dirty: t.dirty,
               draftSheets: draft.draftSheets,
-            });
+            };
           } else if (draft?.draftText !== undefined) {
-            records.push({
+            rec = {
               id: t.id,
               title: t.title,
               path: t.path,
               kind: t.kind,
               dirty: t.dirty,
               draftText: draft.draftText,
-            });
+            };
           } else {
             const bytesToSave = draft?.bytes || t.bytes;
             if (bytesToSave && bytesToSave.length > 0 && isTauriEnv()) {
               await saveSessionBlob(t.id, bytesToSave);
               keepBlobs.push(t.id);
-              records.push({
+              rec = {
                 id: t.id,
                 title: t.title,
                 path: t.path,
                 kind: t.kind,
                 dirty: t.dirty,
                 blobId: t.id,
-              });
+              };
             } else if (t.path) {
-              records.push({
+              rec = {
                 id: t.id,
                 title: t.title,
                 path: t.path,
                 kind: t.kind,
                 dirty: t.dirty,
-              });
+              };
             }
+          }
+
+          if (rec) {
+            records.push(rec);
+            persistedRecordMapRef.current.set(t.id, rec);
+            persistedVersionMapRef.current.set(t.id, currentVer);
           }
         }
 
@@ -283,28 +340,43 @@ export default function App() {
           tabs: records,
         });
         await pruneSessionBlobs(keepBlobs);
+      })();
+      persistPromiseRef.current = run;
+      try {
+        await run;
       } catch {
         // Never disrupt user workflow on background session checkpoint failure
+      } finally {
+        if (persistPromiseRef.current === run) {
+          persistPromiseRef.current = null;
+        }
       }
     },
     []
   );
 
-  // Auto-save session shortly after tab/layout changes + periodically while drafts are dirty
+  // Auto-save lightweight layout manifest shortly after tab/split changes (never re-encodes PDFs/TIFFs)
   useEffect(() => {
     if (!sessionRestoredRef.current) return;
     const t = window.setTimeout(() => {
-      persistWorkspaceSession();
-    }, 3000);
+      persistWorkspaceSession({ layoutOnly: true });
+    }, 2500);
     return () => window.clearTimeout(t);
   }, [tabs, activeTabId, splitActive, splitTabId, splitRatio, persistWorkspaceSession]);
 
+  // Periodically checkpoint only when a dirty tab has unpersisted edits (0 disk writes when idle)
   useEffect(() => {
     const id = window.setInterval(() => {
-      if (sessionRestoredRef.current && tabsRef.current.some((t) => t.dirty)) {
+      if (!sessionRestoredRef.current) return;
+      const hasUnpersistedEdits = tabsRef.current.some(
+        (t) =>
+          t.dirty &&
+          (editVersionMapRef.current.get(t.id) ?? 0) !== persistedVersionMapRef.current.get(t.id)
+      );
+      if (hasUnpersistedEdits) {
         persistWorkspaceSession();
       }
-    }, 15000);
+    }, 30000);
     return () => window.clearInterval(id);
   }, [persistWorkspaceSession]);
 
@@ -318,9 +390,12 @@ export default function App() {
         setPendingAppExit(true);
         return true; // prevent immediate close
       }
-      // Clean exit: remember open saved tabs for next launch
-      persistWorkspaceSession();
-      return false;
+      // Clean exit: save layout manifest before closing cleanly
+      updatingExitRef.current = true;
+      persistWorkspaceSession({ layoutOnly: true }).finally(() => {
+        forceCloseWindow();
+      });
+      return true;
     }).then((fn) => {
       unlisten = fn;
     });
@@ -637,6 +712,10 @@ export default function App() {
       if (payload.action === "combine" || payload.action === "combine-print") {
         notify(`Combining ${sorted.length} file(s) from Windows Explorer...`);
         try {
+          const [{ PDFDocument }, { convertFileToPdfBytes }] = await Promise.all([
+            import("pdf-lib"),
+            import("./utils/fileToPdf"),
+          ]);
           const combined = await PDFDocument.create();
           let mergedCount = 0;
           for (const item of sorted) {
@@ -675,9 +754,16 @@ export default function App() {
             `Combined ${mergedCount} file(s) (${combined.getPageCount()} pages) into ${baseName}`
           );
           if (payload.action === "combine-print") {
-            window.setTimeout(() => {
-              editorRefs.current.get(newId)?.print();
-            }, 550);
+            let tries = 0;
+            const tryPrint = () => {
+              const ed = editorRefs.current.get(newId);
+              if (ed) {
+                ed.print();
+              } else if (tries++ < 25) {
+                window.setTimeout(tryPrint, 120);
+              }
+            };
+            window.setTimeout(tryPrint, 250);
           }
         } catch (err) {
           notify(`Combine failed: ${String(err)}`);
@@ -686,6 +772,7 @@ export default function App() {
       }
 
       if (payload.action === "convert-pdf") {
+        const { convertFileToPdfBytes } = await import("./utils/fileToPdf");
         let converted = 0;
         for (const item of sorted) {
           const kind = detectDocKind(item.name);
@@ -751,9 +838,16 @@ export default function App() {
         }
         if (firstPdfId) {
           const targetId = firstPdfId;
-          window.setTimeout(() => {
-            editorRefs.current.get(targetId)?.openCompress?.();
-          }, 450);
+          let tries = 0;
+          const tryCompress = () => {
+            const ed = editorRefs.current.get(targetId);
+            if (ed?.openCompress) {
+              ed.openCompress();
+            } else if (tries++ < 25) {
+              window.setTimeout(tryCompress, 120);
+            }
+          };
+          window.setTimeout(tryCompress, 200);
         } else {
           notify("Select a PDF file to compress.");
         }
@@ -936,7 +1030,7 @@ export default function App() {
     setUpdateError(null);
     try {
       // Save all open tabs, unsaved drafts, and split layout to AppData BEFORE updating
-      await persistWorkspaceSession();
+      await persistWorkspaceSession({ forceDrafts: true });
       updatingExitRef.current = true;
       await downloadAndInstallUpdate(installerUrl);
     } catch (err) {
@@ -954,6 +1048,7 @@ export default function App() {
   }, [openPickedFile]);
 
   const handleNewBlankPdf = useCallback(async () => {
+    const { createBlankPdfBytes } = await import("./utils/pdfExport");
     const bytes = await createBlankPdfBytes();
     placeTabInWorkspace({
       id: tabUid(),
@@ -1089,6 +1184,7 @@ export default function App() {
       const handle = editorRefs.current.get(target.id);
       const draft = handle?.getSessionDraft ? await handle.getSessionDraft() : null;
       try {
+        const { saveCustomTemplate } = await import("./utils/templatesAndAutofill");
         if (target.kind === "docx") {
           const updated = saveCustomTemplate({
             name,
@@ -1140,7 +1236,41 @@ export default function App() {
     [notify]
   );
 
+  const registerEditorRef = useCallback((tabId: string, el: EditorHandle | null) => {
+    if (el) {
+      editorRefs.current.set(tabId, el);
+    } else {
+      editorRefs.current.delete(tabId);
+    }
+  }, []);
+
+  const markTabDirty = useCallback((tabId: string, dirty: boolean) => {
+    if (dirty) {
+      editVersionMapRef.current.set(tabId, (editVersionMapRef.current.get(tabId) ?? 0) + 1);
+    }
+    setTabs((prev) => {
+      const existing = prev.find((t) => t.id === tabId);
+      if (!existing || existing.dirty === dirty) return prev;
+      return prev.map((t) => (t.id === tabId ? { ...t, dirty } : t));
+    });
+  }, []);
+
+  const updateTabMeta = useCallback((tabId: string, patch: Partial<DocumentTab>) => {
+    editVersionMapRef.current.set(tabId, (editVersionMapRef.current.get(tabId) ?? 0) + 1);
+    setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, ...patch } : t)));
+  }, []);
+
+  const handleToggleDropMergeAuto = useCallback(() => {
+    updateDropMergeAuto(!dropMergeAutoRef.current, true);
+  }, [updateDropMergeAuto]);
+
+  const handleOpenCompareModal = useCallback(() => setShowCompareModal(true), []);
+  const handleOpenAutoFillModal = useCallback(() => setTemplatesModalTab("autofill"), []);
+
   const forceCloseTab = useCallback((id: string) => {
+    editVersionMapRef.current.delete(id);
+    persistedVersionMapRef.current.delete(id);
+    persistedRecordMapRef.current.delete(id);
     const prev = tabsRef.current;
     const idx = prev.findIndex((t) => t.id === id);
     if (idx < 0) return;
@@ -1342,7 +1472,7 @@ export default function App() {
       await new Promise((r) => setTimeout(r, 50));
       const remainingDirty = tabsRef.current.some((x) => x.dirty);
       if (!remainingDirty) {
-        await persistWorkspaceSession();
+        await persistWorkspaceSession({ forceDrafts: true });
         updatingExitRef.current = true;
         setPendingAppExit(false);
         await forceCloseWindow();
@@ -1634,124 +1764,36 @@ export default function App() {
         {/* Keep open tabs mounted so switching tabs or toggling Split View is instant with zero reload! */}
         {tabs.map((tab) => {
           const isLeft = tab.id === activeTabId;
-          const isRight = splitActive && activeTab !== null && tab.id === splitTabId && tab.id !== activeTabId;
+          const isRight =
+            splitActive && activeTab !== null && tab.id === splitTabId && tab.id !== activeTabId;
           const visible = isLeft || isRight;
 
-          const paneStyle: React.CSSProperties = !visible
-            ? { display: "none" }
-            : splitActive && activeTab
-            ? isLeft
-              ? {
-                  display: "flex",
-                  flexDirection: "column",
-                  flex: `0 0 ${splitRatio}%`,
-                  order: 1,
-                  minWidth: 0,
-                  minHeight: 0,
-                }
-              : {
-                  display: "flex",
-                  flexDirection: "column",
-                  flex: "1 1 0",
-                  order: 3,
-                  minWidth: 0,
-                  minHeight: 0,
-                }
-            : {
-                display: "flex",
-                flexDirection: "column",
-                flex: 1,
-                minWidth: 0,
-                minHeight: 0,
-              };
-
-          const commonProps = {
-            tab,
-            isFocused: tab.id === focusedTabId,
-            onMarkDirty: (dirty: boolean) =>
-              setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, dirty } : t))),
-            onUpdateTabMeta: (patch: Partial<DocumentTab>) =>
-              setTabs((prev) => prev.map((t) => (t.id === tab.id ? { ...t, ...patch } : t))),
-            onOpenNewPdfTab: openGeneratedPdfTab,
-            onNotify: notify,
-          };
-
           return (
-            <div
+            <TabPane
               key={tab.id}
-              style={paneStyle}
-              onMouseDown={() => {
-                if (splitActive) {
-                  setFocusedPane(isRight ? "right" : "left");
-                }
-              }}
-            >
-              {splitActive && visible && renderPaneHeader(isRight ? "right" : "left", tab.id)}
-              <div style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0 }}>
-                {tab.kind === "pdf" && (
-                  <PdfEditor
-                    ref={(el) => {
-                      editorRefs.current.set(tab.id, el);
-                    }}
-                    dropMergeAuto={dropMergeAuto}
-                    onToggleDropMergeAuto={() => updateDropMergeAuto(!dropMergeAuto, true)}
-                    onOpenCompare={() => setShowCompareModal(true)}
-                    onOpenAutoFill={() => setTemplatesModalTab("autofill")}
-                    onOpenNewWordTab={openGeneratedWordTab}
-                    onOpenNewExcelTab={openGeneratedExcelTab}
-                    {...commonProps}
-                  />
-                )}
-                {tab.kind === "tiff" && (
-                  <TiffFaxEditor
-                    ref={(el) => {
-                      editorRefs.current.set(tab.id, el);
-                    }}
-                    {...commonProps}
-                  />
-                )}
-                {tab.kind === "image" && (
-                  <ImageEditor
-                    ref={(el) => {
-                      editorRefs.current.set(tab.id, el);
-                    }}
-                    {...commonProps}
-                  />
-                )}
-                {tab.kind === "docx" && (
-                  <WordEditor
-                    ref={(el) => {
-                      editorRefs.current.set(tab.id, el);
-                    }}
-                    {...commonProps}
-                  />
-                )}
-                {tab.kind === "xlsx" && (
-                  <ExcelEditor
-                    ref={(el) => {
-                      editorRefs.current.set(tab.id, el);
-                    }}
-                    {...commonProps}
-                  />
-                )}
-                {tab.kind === "text" && (
-                  <TextEditor
-                    ref={(el) => {
-                      editorRefs.current.set(tab.id, el);
-                    }}
-                    {...commonProps}
-                  />
-                )}
-                {tab.kind === "pptx" && (
-                  <PowerPointViewer
-                    ref={(el) => {
-                      editorRefs.current.set(tab.id, el);
-                    }}
-                    {...commonProps}
-                  />
-                )}
-              </div>
-            </div>
+              tab={tab}
+              visible={visible}
+              isRight={isRight}
+              isFocused={tab.id === focusedTabId}
+              splitActive={splitActive}
+              splitRatio={splitRatio}
+              hasActiveTab={activeTab !== null}
+              dropMergeAuto={dropMergeAuto}
+              headerNode={
+                splitActive && visible ? renderPaneHeader(isRight ? "right" : "left", tab.id) : null
+              }
+              onRegisterRef={registerEditorRef}
+              onFocusPane={setFocusedPane}
+              onMarkDirty={markTabDirty}
+              onUpdateTabMeta={updateTabMeta}
+              onOpenNewPdfTab={openGeneratedPdfTab}
+              onOpenNewWordTab={openGeneratedWordTab}
+              onOpenNewExcelTab={openGeneratedExcelTab}
+              onToggleDropMergeAuto={handleToggleDropMergeAuto}
+              onOpenCompare={handleOpenCompareModal}
+              onOpenAutoFill={handleOpenAutoFillModal}
+              onNotify={notify}
+            />
           );
         })}
 
@@ -1860,144 +1902,159 @@ export default function App() {
         </div>
       )}
 
-      {pendingDrop && (
-        <DropMergeModal
-          targetTitle={pendingDrop.targetTitle}
-          items={pendingDrop.items}
-          position={dropInsertPos}
-          rememberAutoMerge={dropMergeAuto}
-          busy={mergingDrop}
-          progressText={mergeDropProgress}
-          onChangeItems={(next) =>
-            setPendingDrop((prev) => (prev ? { ...prev, items: next } : null))
-          }
-          onChangePosition={updateDropInsertPos}
-          onChangeRememberAutoMerge={(val) => updateDropMergeAuto(val, false)}
-          onMerge={(printAfter) =>
-            mergeDropItemsIntoPdf(
-              pendingDrop.targetTabId,
-              pendingDrop.targetTitle,
-              pendingDrop.items,
-              dropInsertPos,
-              printAfter
-            )
-          }
-          onOpenSeparateTabs={async () => {
-            const toOpen = pendingDrop.items;
-            setPendingDrop(null);
-            await openDropItemsAsTabs(toOpen);
-          }}
-          onCancel={() => setPendingDrop(null)}
-        />
-      )}
-
-      {showBatchModal && (
-        <BatchModal
-          onClose={() => setShowBatchModal(false)}
-          onOpenCombinedPdf={openGeneratedPdfTab}
-          onNotify={notify}
-        />
-      )}
-
-      {showScanModal && (
-        <ScanModal
-          onClose={() => setShowScanModal(false)}
-          onOpenScannedPdf={openGeneratedPdfTab}
-          onNotify={notify}
-        />
-      )}
-
-      {showAppearanceModal && (
-        <AppearanceModal
-          config={appearance}
-          zenMode={zenMode}
-          onChange={setAppearance}
-          onToggleZen={() => setZenMode((z) => !z)}
-          onNotify={notify}
-          onClose={() => setShowAppearanceModal(false)}
-        />
-      )}
-
-      {showHelpModal && (
-        <HelpGuideModal
-          onClose={() => setShowHelpModal(false)}
-          onOpenAppearance={() => setShowAppearanceModal(true)}
-          onOpenScan={() => setShowScanModal(true)}
-          onOpenBatch={() => setShowBatchModal(true)}
-          onOpenCompare={() => setShowCompareModal(true)}
-          onOpenTemplates={() => setTemplatesModalTab("templates")}
-        />
-      )}
-
-      {showCompareModal && (
-        <ComparePdfModal
-          openPdfTabs={tabs.filter((t) => t.kind === "pdf")}
-          initialTabA={focusedTab?.kind === "pdf" ? focusedTab : tabs.find((t) => t.kind === "pdf") || null}
-          onOpenReportPdf={openGeneratedPdfTab}
-          onNotify={notify}
-          onClose={() => setShowCompareModal(false)}
-        />
-      )}
-
-      {templatesModalTab && (
-        <TemplatesAutoFillModal
-          initialTab={templatesModalTab}
-          activeTab={focusedTab}
-          onOpenNewPdfTab={openGeneratedPdfTab}
-          onOpenNewWordTab={openGeneratedWordTab}
-          onOpenNewExcelTab={openGeneratedExcelTab}
-          onOpenNewTextTab={openGeneratedTextTab}
-          onSaveCurrentAsTemplate={handleSaveCurrentAsTemplate}
-          onAutoFillActivePdf={(profile) => {
-            if (focusedTab?.kind === "pdf") {
-              editorRefs.current.get(focusedTab.id)?.autoFillProfile?.(profile);
+      <Suspense fallback={null}>
+        {pendingDrop && (
+          <DropMergeModal
+            targetTitle={pendingDrop.targetTitle}
+            items={pendingDrop.items}
+            position={dropInsertPos}
+            rememberAutoMerge={dropMergeAuto}
+            busy={mergingDrop}
+            progressText={mergeDropProgress}
+            onChangeItems={(next) =>
+              setPendingDrop((prev) => (prev ? { ...prev, items: next } : null))
             }
-          }}
-          onInsertTextIntoActivePdf={(text) => {
-            if (focusedTab?.kind === "pdf") {
-              editorRefs.current.get(focusedTab.id)?.insertTextAnnotation?.(text);
+            onChangePosition={updateDropInsertPos}
+            onChangeRememberAutoMerge={(val) => updateDropMergeAuto(val, false)}
+            onMerge={(printAfter) =>
+              mergeDropItemsIntoPdf(
+                pendingDrop.targetTabId,
+                pendingDrop.targetTitle,
+                pendingDrop.items,
+                dropInsertPos,
+                printAfter
+              )
             }
-          }}
-          onNotify={notify}
-          onClose={() => setTemplatesModalTab(null)}
-        />
-      )}
+            onOpenSeparateTabs={async () => {
+              const toOpen = pendingDrop.items;
+              setPendingDrop(null);
+              await openDropItemsAsTabs(toOpen);
+            }}
+            onCancel={() => setPendingDrop(null)}
+          />
+        )}
 
-      {showCommandPalette && (
-        <CommandPaletteModal
-          tabs={tabs}
-          recentFiles={recentFiles}
-          hasActiveTab={Boolean(activeTab)}
-          splitActive={splitActive}
-          zenMode={zenMode}
-          appearance={appearance}
-          onSelectTab={handleSelectTabFromStrip}
-          onOpenRecent={(f) => openPaths([f.path])}
-          onBrowseOpen={handleBrowseOpen}
-          onOpenScan={() => setShowScanModal(true)}
-          onOpenBatch={() => setShowBatchModal(true)}
-          onNewPdf={handleNewBlankPdf}
-          onNewWord={handleNewWordDoc}
-          onNewExcel={handleNewSpreadsheet}
-          onNewText={handleNewTextDoc}
-          onSave={() => focusedEditor?.save(false)}
-          onExportPdf={() => focusedEditor?.exportPdf()}
-          onPrint={() => focusedEditor?.print()}
-          onToggleSplit={handleToggleSplitView}
-          onToggleZen={() => setZenMode((z) => !z)}
-          onOpenAppearance={() => setShowAppearanceModal(true)}
-          onOpenHelp={() => setShowHelpModal(true)}
-          onOpenCompare={() => setShowCompareModal(true)}
-          onOpenTemplates={() => setTemplatesModalTab("templates")}
-          onOpenAutoFill={() => setTemplatesModalTab("autofill")}
-          onUpdateAppearance={setAppearance}
-          onCheckUpdates={() => {
-            setShowUpdateModal(true);
-            runUpdateCheck(false);
-          }}
-          onClose={() => setShowCommandPalette(false)}
-        />
-      )}
+        {showBatchModal && (
+          <BatchModal
+            onClose={() => setShowBatchModal(false)}
+            onOpenCombinedPdf={openGeneratedPdfTab}
+            onNotify={notify}
+          />
+        )}
+
+        {showScanModal && (
+          <ScanModal
+            onClose={() => setShowScanModal(false)}
+            onOpenScannedPdf={openGeneratedPdfTab}
+            onNotify={notify}
+          />
+        )}
+
+        {showAppearanceModal && (
+          <AppearanceModal
+            config={appearance}
+            zenMode={zenMode}
+            onChange={setAppearance}
+            onToggleZen={() => setZenMode((z) => !z)}
+            onNotify={notify}
+            onClose={() => setShowAppearanceModal(false)}
+          />
+        )}
+
+        {showHelpModal && (
+          <HelpGuideModal
+            onClose={() => setShowHelpModal(false)}
+            onOpenAppearance={() => setShowAppearanceModal(true)}
+            onOpenScan={() => setShowScanModal(true)}
+            onOpenBatch={() => setShowBatchModal(true)}
+            onOpenCompare={() => setShowCompareModal(true)}
+            onOpenTemplates={() => setTemplatesModalTab("templates")}
+          />
+        )}
+
+        {showCompareModal && (
+          <ComparePdfModal
+            openPdfTabs={tabs.filter((t) => t.kind === "pdf")}
+            initialTabA={focusedTab?.kind === "pdf" ? focusedTab : tabs.find((t) => t.kind === "pdf") || null}
+            onOpenReportPdf={openGeneratedPdfTab}
+            onNotify={notify}
+            onClose={() => setShowCompareModal(false)}
+          />
+        )}
+
+        {templatesModalTab && (
+          <TemplatesAutoFillModal
+            initialTab={templatesModalTab}
+            activeTab={focusedTab}
+            onOpenNewPdfTab={openGeneratedPdfTab}
+            onOpenNewWordTab={openGeneratedWordTab}
+            onOpenNewExcelTab={openGeneratedExcelTab}
+            onOpenNewTextTab={openGeneratedTextTab}
+            onSaveCurrentAsTemplate={handleSaveCurrentAsTemplate}
+            onAutoFillActivePdf={(profile) => {
+              if (focusedTab?.kind === "pdf") {
+                editorRefs.current.get(focusedTab.id)?.autoFillProfile?.(profile);
+              }
+            }}
+            onInsertTextIntoActivePdf={(text) => {
+              if (focusedTab?.kind === "pdf") {
+                editorRefs.current.get(focusedTab.id)?.insertTextAnnotation?.(text);
+              }
+            }}
+            onNotify={notify}
+            onClose={() => setTemplatesModalTab(null)}
+          />
+        )}
+
+        {showCommandPalette && (
+          <CommandPaletteModal
+            tabs={tabs}
+            recentFiles={recentFiles}
+            hasActiveTab={Boolean(activeTab)}
+            splitActive={splitActive}
+            zenMode={zenMode}
+            appearance={appearance}
+            onSelectTab={handleSelectTabFromStrip}
+            onOpenRecent={(f) => openPaths([f.path])}
+            onBrowseOpen={handleBrowseOpen}
+            onOpenScan={() => setShowScanModal(true)}
+            onOpenBatch={() => setShowBatchModal(true)}
+            onNewPdf={handleNewBlankPdf}
+            onNewWord={handleNewWordDoc}
+            onNewExcel={handleNewSpreadsheet}
+            onNewText={handleNewTextDoc}
+            onSave={() => focusedEditor?.save(false)}
+            onExportPdf={() => focusedEditor?.exportPdf()}
+            onPrint={() => focusedEditor?.print()}
+            onToggleSplit={handleToggleSplitView}
+            onToggleZen={() => setZenMode((z) => !z)}
+            onOpenAppearance={() => setShowAppearanceModal(true)}
+            onOpenHelp={() => setShowHelpModal(true)}
+            onOpenCompare={() => setShowCompareModal(true)}
+            onOpenTemplates={() => setTemplatesModalTab("templates")}
+            onOpenAutoFill={() => setTemplatesModalTab("autofill")}
+            onUpdateAppearance={setAppearance}
+            onCheckUpdates={() => {
+              setShowUpdateModal(true);
+              runUpdateCheck(false);
+            }}
+            onClose={() => setShowCommandPalette(false)}
+          />
+        )}
+
+        {showUpdateModal && (
+          <UpdateModal
+            info={updateInfo}
+            checking={checkingUpdate}
+            installing={installingUpdate}
+            error={updateError}
+            onClose={() => setShowUpdateModal(false)}
+            onRecheck={() => runUpdateCheck(false)}
+            onInstall={handleInstallUpdate}
+            onOpenReleasePage={openExternalUrl}
+          />
+        )}
+      </Suspense>
 
       {zenMode && (
         <button
@@ -2007,19 +2064,6 @@ export default function App() {
         >
           <Minimize2 size={13} /> Exit Zen (Ctrl+\)
         </button>
-      )}
-
-      {showUpdateModal && (
-        <UpdateModal
-          info={updateInfo}
-          checking={checkingUpdate}
-          installing={installingUpdate}
-          error={updateError}
-          onClose={() => setShowUpdateModal(false)}
-          onRecheck={() => runUpdateCheck(false)}
-          onInstall={handleInstallUpdate}
-          onOpenReleasePage={openExternalUrl}
-        />
       )}
 
       {pendingCloseTab && (

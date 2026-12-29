@@ -10,16 +10,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { DocKind } from "../types/document";
-import { DropInsertPosition, naturalSortByName } from "../utils/fileToPdf";
+import { DropInsertPosition, PendingDropItem } from "../types/editor";
+import { naturalSortByName } from "../utils/dropPrefs";
 
-export interface PendingDropItem {
-  id: string;
-  name: string;
-  path: string | null;
-  kind: DocKind;
-  bytes?: Uint8Array;
-}
+export type { PendingDropItem };
 
 interface DropMergeModalProps {
   targetTitle: string;

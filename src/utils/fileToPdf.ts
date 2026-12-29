@@ -1,41 +1,19 @@
 import { DocKind } from "../types/document";
 import { getExtension } from "./tauriBridge";
-import {
-  DEFAULT_FAX_SETTINGS,
-  canvasesToMultiPagePdfBytes,
-  decodeTiffBytes,
-  getEffectivePageDims,
-  imageBytesToTiffPage,
-  renderFaxPageToCanvas,
-} from "./tiffIO";
-import { docxBytesToHtml } from "./docxIO";
-import { evaluateAndFormatSheetCell, xlsxBytesToSheets } from "./xlsxIO";
-import {
-  plainTextToPdfBytes,
-  pptxSlidesToPdfBytes,
-  sheetsToPdfBytes,
-  wordHtmlToPdfBytes,
-} from "./pdfExport";
-import { decodeTextBytes, markdownToHtml } from "./textIO";
-import { parsePptxBytes } from "./pptxIO";
 
-export type DropInsertPosition = "end" | "afterCurrent";
-
-const AUTO_MERGE_KEY = "snappypdf_drop_merge_auto";
-const INSERT_POS_KEY = "snappypdf_drop_merge_pos";
-
-/**
- * Sorts files in human-friendly natural numeric order (e.g. 1.pdf, 2.pdf, ..., 10.pdf).
- */
-export function naturalSortByName<T extends { name: string }>(items: T[]): T[] {
-  return [...items].sort((a, b) =>
-    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
-  );
-}
+export {
+  loadDropAutoMerge,
+  loadDropInsertPosition,
+  naturalSortByName,
+  saveDropAutoMerge,
+  saveDropInsertPosition,
+} from "./dropPrefs";
+export type { DropInsertPosition } from "./dropPrefs";
 
 /**
  * Converts any SnappyPDF-supported file into PDF bytes.
- * For PDFs this returns the original bytes directly with zero re-encoding.
+ * Dynamically imports only the format codec needed for the given file kind
+ * to keep startup bundle size and memory overhead minimal.
  */
 export async function convertFileToPdfBytes(
   name: string,
@@ -45,6 +23,13 @@ export async function convertFileToPdfBytes(
   if (kind === "pdf") return bytes;
 
   if (kind === "tiff") {
+    const {
+      DEFAULT_FAX_SETTINGS,
+      canvasesToMultiPagePdfBytes,
+      decodeTiffBytes,
+      getEffectivePageDims,
+      renderFaxPageToCanvas,
+    } = await import("./tiffIO");
     const pages = decodeTiffBytes(bytes);
     const canvases: HTMLCanvasElement[] = pages.map((p) => {
       const eff = getEffectivePageDims(p, DEFAULT_FAX_SETTINGS);
@@ -52,27 +37,56 @@ export async function convertFileToPdfBytes(
       renderFaxPageToCanvas(p, DEFAULT_FAX_SETTINGS, c, eff.width, eff.height);
       return c;
     });
-    return await canvasesToMultiPagePdfBytes(canvases);
+    try {
+      return await canvasesToMultiPagePdfBytes(canvases);
+    } finally {
+      for (const c of canvases) {
+        c.width = 0;
+        c.height = 0;
+      }
+      for (const p of pages) {
+        p.canvas.width = 0;
+        p.canvas.height = 0;
+      }
+    }
   }
 
   if (kind === "image") {
+    const { canvasesToMultiPagePdfBytes, imageBytesToTiffPage } = await import("./tiffIO");
     const p = await imageBytesToTiffPage(bytes, name);
-    return await canvasesToMultiPagePdfBytes([p.canvas]);
+    try {
+      return await canvasesToMultiPagePdfBytes([p.canvas]);
+    } finally {
+      p.canvas.width = 0;
+      p.canvas.height = 0;
+    }
   }
 
   if (kind === "docx") {
+    const [{ docxBytesToHtml }, { wordHtmlToPdfBytes }] = await Promise.all([
+      import("./docxIO"),
+      import("./pdfExport"),
+    ]);
     const html = await docxBytesToHtml(bytes);
     const base = name.replace(/\.docx$/i, "");
     return await wordHtmlToPdfBytes(html, base);
   }
 
   if (kind === "xlsx") {
+    const [{ xlsxBytesToSheets }, { evaluateAndFormatSheetCell }, { sheetsToPdfBytes }] =
+      await Promise.all([
+        import("./xlsxIO"),
+        import("./sheetCore"),
+        import("./pdfExport"),
+      ]);
     const sheets = xlsxBytesToSheets(bytes, getExtension(name) === "csv");
     const base = name.replace(/\.(xlsx|xls|csv)$/i, "");
     return await sheetsToPdfBytes(sheets, base, evaluateAndFormatSheetCell);
   }
 
   if (kind === "text") {
+    const [{ decodeTextBytes, markdownToHtml }, { plainTextToPdfBytes, wordHtmlToPdfBytes }] =
+      await Promise.all([import("./textIO"), import("./pdfExport")]);
     const text = decodeTextBytes(bytes, name);
     const ext = getExtension(name);
     const base = name.replace(/\.[^.]+$/, "");
@@ -83,42 +97,13 @@ export async function convertFileToPdfBytes(
   }
 
   if (kind === "pptx") {
+    const [{ parsePptxBytes }, { pptxSlidesToPdfBytes }] = await Promise.all([
+      import("./pptxIO"),
+      import("./pdfExport"),
+    ]);
     const pres = await parsePptxBytes(bytes);
     return await pptxSlidesToPdfBytes(pres);
   }
 
   throw new Error(`Unsupported file: ${name}`);
-}
-
-export function loadDropAutoMerge(): boolean {
-  try {
-    return localStorage.getItem(AUTO_MERGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function saveDropAutoMerge(enabled: boolean): void {
-  try {
-    localStorage.setItem(AUTO_MERGE_KEY, enabled ? "1" : "0");
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-export function loadDropInsertPosition(): DropInsertPosition {
-  try {
-    const v = localStorage.getItem(INSERT_POS_KEY);
-    return v === "afterCurrent" ? "afterCurrent" : "end";
-  } catch {
-    return "end";
-  }
-}
-
-export function saveDropInsertPosition(pos: DropInsertPosition): void {
-  try {
-    localStorage.setItem(INSERT_POS_KEY, pos);
-  } catch {
-    // Ignore storage errors
-  }
 }

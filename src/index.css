@@ -317,7 +317,7 @@ textarea {
   min-width: 90px;
   font-size: 12.5px;
   color: var(--text-secondary);
-  transition: all 0.12s;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
   flex-shrink: 0;
 }
 .doc-tab:hover {
@@ -415,7 +415,7 @@ textarea {
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.12s;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
   white-space: nowrap;
 }
 .icon-btn:hover:not(:disabled) {
@@ -499,7 +499,7 @@ textarea {
   align-items: center;
   gap: 12px;
   cursor: pointer;
-  transition: all 0.16s;
+  transition: background-color 0.16s, border-color 0.16s, color 0.16s, transform 0.16s, box-shadow 0.16s;
   box-shadow: var(--shadow-sm);
 }
 .dropzone-card:hover,
@@ -532,7 +532,7 @@ textarea {
   align-items: flex-start;
   gap: 8px;
   cursor: pointer;
-  transition: all 0.14s;
+  transition: background-color 0.14s, border-color 0.14s, color 0.14s, transform 0.14s, box-shadow 0.14s;
   text-align: left;
   box-shadow: var(--shadow-sm);
 }
@@ -624,8 +624,9 @@ textarea {
 .floating-pill {
   pointer-events: auto;
   background: var(--bg-surface-elevated);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  contain: layout style;
   border: 1px solid var(--border);
   box-shadow: var(--shadow-lg), var(--rim-highlight);
   display: flex;
@@ -657,7 +658,7 @@ textarea {
   justify-content: center;
   cursor: pointer;
   position: relative;
-  transition: all 0.12s;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
 }
 .tool-btn:hover {
   background: var(--bg-hover);
@@ -766,7 +767,7 @@ textarea {
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  transition: all 0.12s;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
   position: relative;
 }
 .thumb-card:hover {
@@ -1994,7 +1995,7 @@ textarea {
   justify-content: center;
   gap: 5px;
   cursor: pointer;
-  transition: all 0.12s;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
 }
 .seg-btn:hover {
   color: var(--text-primary);
@@ -2140,8 +2141,8 @@ textarea {
   width: 560px;
   max-width: 92vw;
   background: var(--bg-surface-elevated);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--border-strong);
   border-radius: 16px;
   box-shadow: var(--shadow-lg), var(--rim-highlight);
@@ -2407,7 +2408,7 @@ textarea {
 .compare-stage {
   flex: 1;
   min-width: 0;
-  background: var(--bg-canvas);
+  background: var(--bg-app);
   border: 1px solid var(--border);
   border-radius: 10px;
   overflow: auto;
@@ -3073,7 +3074,7 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: var(--bg-canvas);
+  background: var(--bg-app);
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 12px;

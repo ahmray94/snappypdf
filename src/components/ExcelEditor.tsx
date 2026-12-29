@@ -35,13 +35,14 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { CellNumberFormat, CellStyle, DocumentTab, SheetData } from "../types/document";
-import { EditorHandle } from "./PdfEditor";
+import { CellStyle, DocumentTab, SheetData } from "../types/document";
+import { EditorHandle } from "../types/editor";
 import {
   DEFAULT_COL_WIDTH,
   colIndexToLetter,
   evaluateAndFormatSheetCell,
-  evaluateSheetCell,
+  evaluateSheetGrid,
+  formatCellDisplay,
   padColWidths,
   padSheetRows,
   sheetsToXlsxBytes,
@@ -167,6 +168,9 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
       [currentSheet.colWidths, colCount]
     );
 
+    // Precompute all formula values once per rows change with shared memoization
+    const evaluatedGrid = useMemo(() => evaluateSheetGrid(currentSheet), [currentSheet.rows]);
+
     const minR = Math.min(selStart.r, selEnd.r);
     const maxR = Math.max(selStart.r, selEnd.r);
     const minC = Math.min(selStart.c, selEnd.c);
@@ -183,7 +187,7 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
       (updater: (prev: SheetData[]) => SheetData[], recordUndo = true) => {
         setSheets((prev) => {
           if (recordUndo) {
-            undoStackRef.current = [...undoStackRef.current.slice(-59), cloneSheets(prev)];
+            undoStackRef.current = [...undoStackRef.current.slice(-29), cloneSheets(prev)];
             redoStackRef.current = [];
             setCanUndo(true);
             setCanRedo(false);
@@ -516,26 +520,31 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
       setRenamingSheetIdx(null);
     };
 
-    // Find & Replace
+    // Find & Replace (debounced & reads precomputed evaluatedGrid in O(1))
     useEffect(() => {
       if (!showSearch || !findQuery.trim()) {
         setSearchMatches([]);
         setActiveMatchIdx(0);
         return;
       }
-      const q = findQuery.toLowerCase();
-      const found: CellPos[] = [];
-      currentSheet.rows.forEach((row, r) => {
-        row.forEach((raw, c) => {
-          const disp = evaluateAndFormatSheetCell(currentSheet, r, c);
-          if (raw.toLowerCase().includes(q) || disp.toLowerCase().includes(q)) {
-            found.push({ r, c });
-          }
+      const timer = window.setTimeout(() => {
+        const q = findQuery.toLowerCase();
+        const found: CellPos[] = [];
+        currentSheet.rows.forEach((row, r) => {
+          const evalRow = evaluatedGrid[r];
+          row.forEach((raw, c) => {
+            const evalVal = evalRow?.[c] ?? raw;
+            const disp = formatCellDisplay(evalVal, currentSheet.styles?.[`${r}:${c}`]?.numFormat);
+            if (raw.toLowerCase().includes(q) || disp.toLowerCase().includes(q)) {
+              found.push({ r, c });
+            }
+          });
         });
-      });
-      setSearchMatches(found);
-      setActiveMatchIdx(0);
-    }, [showSearch, findQuery, currentSheet]);
+        setSearchMatches(found);
+        setActiveMatchIdx(0);
+      }, 140);
+      return () => window.clearTimeout(timer);
+    }, [showSearch, findQuery, currentSheet, evaluatedGrid]);
 
     const jumpToMatch = (idx: number) => {
       if (searchMatches.length === 0) return;
@@ -583,15 +592,16 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
       onNotify(count > 0 ? `Replaced ${count} match(es)` : "No matches found");
     };
 
-    // Selection summary stats (Count / Sum / Avg)
+    // Selection summary stats (Count / Sum / Avg) — O(1) lookup from precomputed grid
     const selectionStats = useMemo(() => {
       const cellsCount = (maxR - minR + 1) * (maxC - minC + 1);
       let nonEmpty = 0;
       let numCount = 0;
       let sum = 0;
       for (let r = minR; r <= maxR; r++) {
+        const evalRow = evaluatedGrid[r];
         for (let c = minC; c <= maxC; c++) {
-          const val = evaluateSheetCell(currentSheet, r, c);
+          const val = evalRow?.[c] ?? "";
           if (val.trim() !== "") {
             nonEmpty++;
             const n = Number(val);
@@ -603,7 +613,7 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
         }
       }
       return { cellsCount, nonEmpty, numCount, sum, avg: numCount > 0 ? sum / numCount : 0 };
-    }, [currentSheet, minR, maxR, minC, maxC]);
+    }, [evaluatedGrid, minR, maxR, minC, maxC]);
 
     // Grid keyboard handler (navigation, copy/paste, undo/redo, quick type-to-edit)
     const handleGridKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -1071,8 +1081,8 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
                       const inRange = r >= minR && r <= maxR && c >= minC && c <= maxC;
                       const isEdit = editingCell?.r === r && editingCell?.c === c;
                       const cellStyle = currentSheet.styles?.[`${r}:${c}`];
-                      const displayVal = evaluateAndFormatSheetCell(currentSheet, r, c);
-                      const rawEvaluated = rawVal.startsWith("=") ? evaluateSheetCell(currentSheet, r, c) : rawVal;
+                      const rawEvaluated = evaluatedGrid[r]?.[c] ?? rawVal;
+                      const displayVal = formatCellDisplay(rawEvaluated, cellStyle?.numFormat);
                       const isNumeric = rawEvaluated !== "" && !isNaN(Number(rawEvaluated));
                       const justify =
                         cellStyle?.align === "center"

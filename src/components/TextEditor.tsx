@@ -26,7 +26,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { DocumentTab } from "../types/document";
-import { EditorHandle } from "./PdfEditor";
+import { EditorHandle } from "../types/editor";
 import { decodeTextBytes, encodeTextBytes, markdownToHtml } from "../utils/textIO";
 import { plainTextToPdfBytes, wordHtmlToPdfBytes } from "../utils/pdfExport";
 import { getExtension, pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
@@ -74,27 +74,38 @@ export const TextEditor = forwardRef<EditorHandle, TextEditorProps>(
 
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const gutterRef = useRef<HTMLDivElement>(null);
+    const [debouncedContent, setDebouncedContent] = useState(content);
 
-    const linesCount = useMemo(() => (content ? content.split(/\r?\n/).length : 1), [content]);
-    const wordCount = useMemo(() => {
-      const trimmed = content.trim();
-      return trimmed ? trimmed.split(/\s+/).length : 0;
+    useEffect(() => {
+      const timer = window.setTimeout(() => setDebouncedContent(content), 180);
+      return () => window.clearTimeout(timer);
     }, [content]);
 
+    const linesCount = useMemo(() => (content ? content.split(/\r?\n/).length : 1), [content]);
+    const lineNumbersText = useMemo(() => {
+      const nums = new Array<string>(linesCount);
+      for (let i = 0; i < linesCount; i++) nums[i] = String(i + 1);
+      return nums.join("\n");
+    }, [linesCount]);
+    const wordCount = useMemo(() => {
+      const trimmed = debouncedContent.trim();
+      return trimmed ? trimmed.split(/\s+/).length : 0;
+    }, [debouncedContent]);
+
     const jsonStatus = useMemo(() => {
-      if (!isJson || !content.trim()) return null;
+      if (!isJson || !debouncedContent.trim()) return null;
       try {
-        JSON.parse(content);
+        JSON.parse(debouncedContent);
         return { valid: true, error: "" };
       } catch (err) {
         return { valid: false, error: String(err) };
       }
-    }, [isJson, content]);
+    }, [isJson, debouncedContent]);
 
     const renderedMarkdown = useMemo(() => {
       if (viewMode === "edit") return "";
-      return markdownToHtml(content);
-    }, [content, viewMode]);
+      return markdownToHtml(debouncedContent);
+    }, [debouncedContent, viewMode]);
 
     // Track matches
     useEffect(() => {
@@ -408,11 +419,9 @@ export const TextEditor = forwardRef<EditorHandle, TextEditorProps>(
                 <div
                   ref={gutterRef}
                   className="text-line-gutter"
-                  style={{ fontSize, lineHeight: 1.6 }}
+                  style={{ fontSize, lineHeight: 1.6, whiteSpace: "pre" }}
                 >
-                  {Array.from({ length: linesCount }, (_, i) => (
-                    <div key={i}>{i + 1}</div>
-                  ))}
+                  {lineNumbersText}
                 </div>
               )}
               <textarea

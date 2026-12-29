@@ -18,6 +18,7 @@ import {
 import { pickOpenFiles } from "../utils/tauriBridge";
 
 interface CompareFileChoice {
+  tabId?: string;
   name: string;
   bytes: Uint8Array;
 }
@@ -40,11 +41,11 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
   onClose,
 }) => {
   const [fileA, setFileA] = useState<CompareFileChoice | null>(() =>
-    initialTabA ? { name: initialTabA.title, bytes: initialTabA.bytes } : null
+    initialTabA ? { tabId: initialTabA.id, name: initialTabA.title, bytes: initialTabA.bytes } : null
   );
   const [fileB, setFileB] = useState<CompareFileChoice | null>(() => {
     const second = openPdfTabs.find((t) => t.id !== initialTabA?.id);
-    return second ? { name: second.title, bytes: second.bytes } : null;
+    return second ? { tabId: second.id, name: second.title, bytes: second.bytes } : null;
   });
 
   const [busy, setBusy] = useState(false);
@@ -160,12 +161,12 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
               <select
                 className="subbar-select"
                 style={{ maxWidth: 180 }}
-                value={openPdfTabs.find((t) => t.title === fileA?.name)?.id || ""}
+                value={fileA?.tabId || ""}
                 disabled={busy}
                 onChange={(e) => {
                   const tab = openPdfTabs.find((t) => t.id === e.target.value);
                   if (tab) {
-                    setFileA({ name: tab.title, bytes: tab.bytes });
+                    setFileA({ tabId: tab.id, name: tab.title, bytes: tab.bytes });
                     setResults(null);
                   }
                 }}
@@ -190,12 +191,12 @@ export const ComparePdfModal: React.FC<ComparePdfModalProps> = ({
               <select
                 className="subbar-select"
                 style={{ maxWidth: 180 }}
-                value={openPdfTabs.find((t) => t.title === fileB?.name)?.id || ""}
+                value={fileB?.tabId || ""}
                 disabled={busy}
                 onChange={(e) => {
                   const tab = openPdfTabs.find((t) => t.id === e.target.value);
                   if (tab) {
-                    setFileB({ name: tab.title, bytes: tab.bytes });
+                    setFileB({ tabId: tab.id, name: tab.title, bytes: tab.bytes });
                     setResults(null);
                   }
                 }}

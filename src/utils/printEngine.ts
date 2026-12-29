@@ -1,7 +1,8 @@
-import * as pdfjsLib from "pdfjs-dist";
+import { pdfjsLib } from "./pdfjsInit";
 import { PDFDocument } from "pdf-lib";
 import { PageSpec } from "../types/document";
 import { parsePageRanges } from "./pdfExport";
+import { canvasToImageBytes } from "./binaryUtils";
 
 export type PaperSizeKey = "letter" | "legal" | "a4";
 export type PrintRangeMode = "all" | "current" | "selected" | "custom";
@@ -415,13 +416,21 @@ export async function executeSheetPrint(sheets: RenderedPrintSheet[]): Promise<v
 
   document.body.classList.add("snappy-custom-printing");
 
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     document.body.classList.remove("snappy-custom-printing");
     document.getElementById("snappy-print-sheets")?.remove();
     document.getElementById("snappy-print-style")?.remove();
     window.removeEventListener("afterprint", cleanup);
+    window.removeEventListener("focus", onFocusCleanup);
+  };
+  const onFocusCleanup = () => {
+    window.setTimeout(cleanup, 300);
   };
   window.addEventListener("afterprint", cleanup);
+  window.addEventListener("focus", onFocusCleanup, { once: true });
 
   // One frame to let WebView2 apply the print stylesheet cleanly
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -431,11 +440,7 @@ export async function executeSheetPrint(sheets: RenderedPrintSheet[]): Promise<v
 export async function savePrintSheetsAsPdfBytes(sheets: RenderedPrintSheet[]): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   for (const s of sheets) {
-    const dataUrl = s.canvas.toDataURL("image/jpeg", 0.92);
-    const b64 = dataUrl.split(",")[1] || "";
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const bytes = await canvasToImageBytes(s.canvas, "image/jpeg", 0.92);
     const jpg = await doc.embedJpg(bytes);
     const page = doc.addPage([s.widthPt, s.heightPt]);
     page.drawImage(jpg, { x: 0, y: 0, width: s.widthPt, height: s.heightPt });

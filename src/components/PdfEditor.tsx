@@ -1,5 +1,7 @@
 import React, {
+  Suspense,
   forwardRef,
+  lazy,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -7,8 +9,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import * as pdfjsLib from "pdfjs-dist";
-import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { pdfjsLib } from "../utils/pdfjsInit";
 import {
   BookOpen,
   Check,
@@ -69,37 +70,26 @@ import {
 } from "../types/document";
 import { AnnotationLayer } from "./AnnotationLayer";
 import { FloatingToolbar } from "./FloatingToolbar";
-import { SignatureModal } from "./SignatureModal";
 import {
   StampModal,
   createCheckBoxStampMeta,
   createInProgressStampMeta,
   createXBoxStampMeta,
 } from "./StampModal";
-import { DigitalSignModal } from "./DigitalSignModal";
-import { OcrModal } from "./OcrModal";
-import { PrintStudioModal } from "./PrintStudioModal";
-import {
-  CompressPdfModal,
-  CompressPreset,
-  ExportImagesModal,
-  ProtectPdfModal,
-  SplitPdfModal,
-  WatermarkPageNumModal,
-} from "./PdfToolsModals";
+import type { CompressPreset } from "./PdfToolsModals";
 import { PdfFormOverlay, PdfTextOverlay } from "./PdfInteractiveOverlays";
-import { buildEditedPdfBytes, compressCanvasesToPdfBytes, parsePageRanges } from "../utils/pdfExport";
+import {
+  buildEditedPdfBytes,
+  parsePageRanges,
+  streamCompressPdfToBytes,
+} from "../utils/pdfExport";
 import {
   extractSpansFromPdfPage,
   spansByPageToExcelSheets,
   spansByPageToWordHtml,
 } from "../utils/pdfConvert";
 import { encryptPdfBytes } from "../utils/pdfSecurity";
-import {
-  SignatureVerifyResult,
-  signPdfWithPfx,
-  verifyPdfDigitalSignature,
-} from "../utils/pdfDigitalSign";
+import type { SignatureVerifyResult } from "../utils/pdfDigitalSign";
 import {
   canvasToPngBytes,
   detectDocKind,
@@ -127,34 +117,57 @@ import {
   matchFormFieldToProfile,
 } from "../utils/templatesAndAutofill";
 import { SessionDraftPayload } from "../utils/sessionStore";
+import { AppendableFile, AppendFilesResult, EditorHandle } from "../types/editor";
+import { useInViewport } from "../hooks/useInViewport";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+export type { AppendableFile, AppendFilesResult, EditorHandle };
 
-export interface AppendableFile {
-  name: string;
-  bytes: Uint8Array;
-}
+const SignatureModal = lazy(() =>
+  import("./SignatureModal").then((m) => ({ default: m.SignatureModal }))
+);
+const DigitalSignModal = lazy(() =>
+  import("./DigitalSignModal").then((m) => ({ default: m.DigitalSignModal }))
+);
+const OcrModal = lazy(() =>
+  import("./OcrModal").then((m) => ({ default: m.OcrModal }))
+);
+const PrintStudioModal = lazy(() =>
+  import("./PrintStudioModal").then((m) => ({ default: m.PrintStudioModal }))
+);
+const CompressPdfModal = lazy(() =>
+  import("./PdfToolsModals").then((m) => ({ default: m.CompressPdfModal }))
+);
+const ExportImagesModal = lazy(() =>
+  import("./PdfToolsModals").then((m) => ({ default: m.ExportImagesModal }))
+);
+const ProtectPdfModal = lazy(() =>
+  import("./PdfToolsModals").then((m) => ({ default: m.ProtectPdfModal }))
+);
+const SplitPdfModal = lazy(() =>
+  import("./PdfToolsModals").then((m) => ({ default: m.SplitPdfModal }))
+);
+const WatermarkPageNumModal = lazy(() =>
+  import("./PdfToolsModals").then((m) => ({ default: m.WatermarkPageNumModal }))
+);
 
-export interface AppendFilesResult {
-  addedPages: number;
-  mergedFiles: number;
-  failedFiles: string[];
-}
+const EMPTY_ANNOTATIONS: Annotation[] = [];
 
-export interface EditorHandle {
-  save: (saveAs?: boolean) => Promise<void>;
-  exportPdf: () => Promise<void>;
-  print: () => void;
-  toggleSearch?: () => void;
-  toggleSidebar?: () => void;
-  openCompress?: () => void;
-  getSessionDraft?: () => Promise<SessionDraftPayload | null>;
-  appendFiles?: (
-    files: AppendableFile[],
-    position?: DropInsertPosition
-  ) => Promise<AppendFilesResult>;
-  autoFillProfile?: (profile: OfficeAutoFillProfile) => number;
-  insertTextAnnotation?: (text: string) => void;
+/** Fast ASCII scan for `/ByteRange` so node-forge is only loaded on actually signed PDFs. */
+function hasPdfByteRange(bytes: Uint8Array): boolean {
+  const needle = [47, 66, 121, 116, 101, 82, 97, 110, 103, 101]; // "/ByteRange"
+  const limit = bytes.length - needle.length;
+  for (let i = 0; i <= limit; i++) {
+    if (bytes[i] !== 47) continue;
+    let match = true;
+    for (let j = 1; j < needle.length; j++) {
+      if (bytes[i + j] !== needle[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
 }
 
 interface PdfEditorProps {
@@ -329,7 +342,14 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
     onDelete,
     onSwitchTool,
   }) => {
+    const frameRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const extractedKeyRef = useRef<string>("");
+    const baseSizeRef = useRef<{ w: number; h: number }>({
+      w: spec.width || 612,
+      h: spec.height || 792,
+    });
+    const isVisible = useInViewport(frameRef, "800px 0px", index < 2);
     const [dims, setDims] = useState<{ w: number; h: number }>({
       w: Math.round((spec.width || 612) * scale),
       h: Math.round((spec.height || 792) * scale),
@@ -337,9 +357,22 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
     const [textSpans, setTextSpans] = useState<PdfTextSpan[]>([]);
     const [formFields, setFormFields] = useState<PdfFormField[]>([]);
 
+    // 1. Canvas render effect: renders only when within viewport buffer and releases off-screen backing store
     useEffect(() => {
       let cancelled = false;
       let renderTask: pdfjsLib.RenderTask | null = null;
+
+      if (!isVisible) {
+        const cssW = Math.round(baseSizeRef.current.w * scale);
+        const cssH = Math.round(baseSizeRef.current.h * scale);
+        setDims((prev) => (prev.w === cssW && prev.h === cssH ? prev : { w: cssW, h: cssH }));
+        const canvas = canvasRef.current;
+        if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+        return;
+      }
 
       const render = async () => {
         const canvas = canvasRef.current;
@@ -350,12 +383,11 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
           const isSwapped = Math.abs(spec.rotation) % 180 === 90;
           const baseW = isSwapped ? spec.height || 792 : spec.width || 612;
           const baseH = isSwapped ? spec.width || 612 : spec.height || 792;
+          baseSizeRef.current = { w: baseW, h: baseH };
           onReportBaseSize(spec.id, baseW, baseH);
           const cssW = Math.round(baseW * scale);
           const cssH = Math.round(baseH * scale);
-          setDims({ w: cssW, h: cssH });
-          setTextSpans([]);
-          setFormFields([]);
+          setDims((prev) => (prev.w === cssW && prev.h === cssH ? prev : { w: cssW, h: cssH }));
           canvas.width = Math.round(cssW * dpr);
           canvas.height = Math.round(cssH * dpr);
           canvas.style.width = `${cssW}px`;
@@ -373,12 +405,13 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
           if (cancelled) return;
           const rot = (page.rotate + spec.rotation) % 360;
           const baseVp = page.getViewport({ scale: 1, rotation: rot });
+          baseSizeRef.current = { w: baseVp.width, h: baseVp.height };
           onReportBaseSize(spec.id, baseVp.width, baseVp.height);
 
           const viewport = page.getViewport({ scale, rotation: rot });
           const cssW = Math.round(viewport.width);
           const cssH = Math.round(viewport.height);
-          setDims({ w: cssW, h: cssH });
+          setDims((prev) => (prev.w === cssW && prev.h === cssH ? prev : { w: cssW, h: cssH }));
 
           canvas.width = Math.round(cssW * dpr);
           canvas.height = Math.round(cssH * dpr);
@@ -391,16 +424,61 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
 
           renderTask = page.render({ canvasContext: ctx, viewport });
           await renderTask.promise;
-          if (cancelled) return;
+        } catch {
+          // cancelled or re-rendering
+        }
+      };
 
-          // Extract selectable/editable text spans normalized to 0..1 using unit viewport
+      render();
+      return () => {
+        cancelled = true;
+        renderTask?.cancel();
+      };
+    }, [
+      isVisible,
+      pdfProxy,
+      spec.id,
+      spec.sourceId,
+      spec.sourcePageIndex,
+      spec.rotation,
+      spec.width,
+      spec.height,
+      scale,
+      onReportBaseSize,
+    ]);
+
+    // 2. Scale-independent text & AcroForm extraction: runs once per page/rotation (never re-runs on zoom!)
+    useEffect(() => {
+      if (!isVisible) return;
+      const key = `${spec.sourceId}:${spec.sourcePageIndex}:${spec.rotation}:${Boolean(pdfProxy)}`;
+      if (extractedKeyRef.current === key) return;
+
+      let cancelled = false;
+
+      if (spec.sourceId === "blank" || spec.sourcePageIndex < 0 || !pdfProxy) {
+        extractedKeyRef.current = key;
+        setTextSpans([]);
+        setFormFields([]);
+        return;
+      }
+
+      const extract = async () => {
+        try {
+          const page = await pdfProxy.getPage(spec.sourcePageIndex + 1);
+          if (cancelled) return;
+          const rot = (page.rotate + spec.rotation) % 360;
+          const baseVp = page.getViewport({ scale: 1, rotation: rot });
+
           const textContent = await page.getTextContent();
           if (cancelled) return;
           const rawSpans: PdfTextSpan[] = [];
           for (const item of textContent.items) {
             if (!("str" in item) || !item.str.trim()) continue;
             const tx = pdfjsLib.Util.transform(baseVp.transform, item.transform);
-            const fontH = Math.max(6, Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || item.height || 11);
+            const fontH = Math.max(
+              6,
+              Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || item.height || 11
+            );
             const x = tx[4] / baseVp.width;
             const y = (tx[5] - fontH * 0.88) / baseVp.height;
             const w = Math.max((item.width || item.str.length * fontH * 0.5) / baseVp.width, 0.01);
@@ -418,7 +496,6 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
           }
           setTextSpans(mergeTextSpansIntoLines(rawSpans));
 
-          // Extract interactive AcroForm Widget annotations
           const rawAnns = await page.getAnnotations();
           if (cancelled) return;
           const extractedFields: PdfFormField[] = [];
@@ -455,7 +532,8 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
                 y: top,
                 width: widthNorm,
                 height: heightNorm,
-                defaultValue: ann.fieldValue === "Yes" || ann.fieldValue === "On" || ann.fieldValue === true,
+                defaultValue:
+                  ann.fieldValue === "Yes" || ann.fieldValue === "On" || ann.fieldValue === true,
               });
             } else if (fType === "Btn" && ann.radioButton) {
               extractedFields.push({
@@ -471,10 +549,12 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
               });
             } else if (fType === "Ch") {
               const opts = Array.isArray(ann.options)
-                ? (ann.options as Array<{ exportValue?: string; displayValue?: string }>).map((o) => ({
-                    exportValue: String(o.exportValue ?? o.displayValue ?? ""),
-                    displayValue: String(o.displayValue ?? o.exportValue ?? ""),
-                  }))
+                ? (ann.options as Array<{ exportValue?: string; displayValue?: string }>).map(
+                    (o) => ({
+                      exportValue: String(o.exportValue ?? o.displayValue ?? ""),
+                      displayValue: String(o.displayValue ?? o.exportValue ?? ""),
+                    })
+                  )
                 : [];
               extractedFields.push({
                 id: `${spec.id}-f-${i}`,
@@ -491,6 +571,7 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
               });
             }
           }
+          extractedKeyRef.current = key;
           setFormFields(extractedFields);
           onReportFormCount(
             spec.id,
@@ -498,43 +579,52 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
             extractedFields.map((f) => f.name)
           );
         } catch {
-          // cancelled or re-rendering
+          // ignore cancelled extraction
         }
       };
 
-      render();
+      extract();
       return () => {
         cancelled = true;
-        renderTask?.cancel();
       };
     }, [
+      isVisible,
       pdfProxy,
       spec.id,
       spec.sourceId,
       spec.sourcePageIndex,
       spec.rotation,
-      spec.width,
-      spec.height,
-      scale,
-      onReportBaseSize,
       onReportFormCount,
     ]);
 
-    // Merge PDF native text spans with any OCR-recognized lines so scanned pages become selectable & editable!
-    const effectiveSpans: PdfTextSpan[] =
-      textSpans.length > 0
-        ? textSpans
-        : (ocrLines || []).map((l) => ({
-            text: l.text,
-            x: l.x,
-            y: l.y,
-            width: l.width,
-            height: l.height,
-            fontSize: Math.max(9, Math.round((l.height * dims.h) / Math.max(scale, 0.2) * 0.78)),
-          }));
+    const effectiveSpans: PdfTextSpan[] = useMemo(
+      () =>
+        textSpans.length > 0
+          ? textSpans
+          : (ocrLines || []).map((l) => ({
+              text: l.text,
+              x: l.x,
+              y: l.y,
+              width: l.width,
+              height: l.height,
+              fontSize: Math.max(9, Math.round(((l.height * dims.h) / Math.max(scale, 0.2)) * 0.78)),
+            })),
+      [textSpans, ocrLines, dims.h, scale]
+    );
+
+    const layoutLines = useMemo(
+      () => (ocrLines && ocrLines.length > 0 ? [...textSpans, ...ocrLines] : textSpans),
+      [textSpans, ocrLines]
+    );
+
+    const handleEditSpanForPage = useCallback(
+      (sp: PdfTextSpan) => onClickEditSpan(spec.id, sp),
+      [onClickEditSpan, spec.id]
+    );
 
     return (
       <div
+        ref={frameRef}
         id={`pdf-page-${spec.id}`}
         className="pdf-page-frame"
         style={{
@@ -623,7 +713,7 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
           scale={scale}
           tool={tool}
           spans={effectiveSpans}
-          onClickEditSpan={(sp) => onClickEditSpan(spec.id, sp)}
+          onClickEditSpan={handleEditSpanForPage}
         />
 
         <PdfFormOverlay
@@ -649,7 +739,7 @@ const PdfPageCard: React.FC<PdfPageCardProps> = React.memo(
           pendingStampUrl={pendingStampUrl}
           pendingStampMeta={pendingStampMeta}
           snapEnabled={snapEnabled}
-          layoutLines={ocrLines && ocrLines.length > 0 ? [...textSpans, ...ocrLines] : textSpans}
+          layoutLines={layoutLines}
           onBeginTransform={onBeginTransform}
           onSelect={onSelect}
           onAdd={onAdd}
@@ -667,9 +757,12 @@ const PageThumb: React.FC<{
   pdfProxy: pdfjsLib.PDFDocumentProxy | null;
 }> = React.memo(({ spec, pdfProxy }) => {
   const ref = useRef<HTMLCanvasElement>(null);
+  const isVisible = useInViewport(ref, "300px 0px", false);
 
   useEffect(() => {
+    if (!isVisible) return;
     let cancelled = false;
+    let renderTask: pdfjsLib.RenderTask | null = null;
     const draw = async () => {
       const canvas = ref.current;
       if (!canvas) return;
@@ -693,18 +786,20 @@ const PageThumb: React.FC<{
         canvas.height = Math.round(vp.height);
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
-        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        renderTask = page.render({ canvasContext: ctx, viewport: vp });
+        await renderTask.promise;
       } catch {
-        // ignore
+        // ignore cancelled render
       }
     };
     draw();
     return () => {
       cancelled = true;
+      renderTask?.cancel();
     };
-  }, [pdfProxy, spec.sourceId, spec.sourcePageIndex, spec.rotation]);
+  }, [isVisible, pdfProxy, spec.sourceId, spec.sourcePageIndex, spec.rotation]);
 
-  return <canvas ref={ref} style={{ display: "block" }} />;
+  return <canvas ref={ref} style={{ display: "block", minWidth: 96, minHeight: 120 }} />;
 });
 
 export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
@@ -745,6 +840,23 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [annotations, setAnnotations] = useState<Annotation[]>([]);
     const [undoStack, setUndoStack] = useState<Array<{ pages: PageSpec[]; annotations: Annotation[] }>>([]);
     const [redoStack, setRedoStack] = useState<Array<{ pages: PageSpec[]; annotations: Annotation[] }>>([]);
+    const pagesRef = useRef(pages);
+    const annotationsRef = useRef(annotations);
+    const undoStackRef = useRef(undoStack);
+    const redoStackRef = useRef(redoStack);
+    pagesRef.current = pages;
+    annotationsRef.current = annotations;
+    undoStackRef.current = undoStack;
+    redoStackRef.current = redoStack;
+
+    // Destroy all pdf.js worker proxies cleanly when this PDF tab unmounts
+    useEffect(() => {
+      return () => {
+        proxiesRef.current.forEach((p) => {
+          p.destroy().catch(() => {});
+        });
+      };
+    }, []);
 
     // Fillable Forms state
     const [formValues, setFormValues] = useState<Record<string, string | boolean>>({});
@@ -836,9 +948,16 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             password: unlockAttempt,
           });
           const proxy = await loadingTask.promise;
-          if (!alive) return;
+          if (!alive) {
+            proxy.destroy().catch(() => {});
+            return;
+          }
           setPasswordRequired(false);
           setPasswordError("");
+          const prevMain = proxiesRef.current.get("main");
+          if (prevMain && prevMain !== proxy) {
+            prevMain.destroy().catch(() => {});
+          }
           const nextProxies = new Map<string, pdfjsLib.PDFDocumentProxy>();
           nextProxies.set("main", proxy);
           setProxies(nextProxies);
@@ -855,12 +974,47 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           setPages(specs);
           setActivePageId(specs[0]?.id || null);
 
-          // Check if PDF carries an embedded cryptographic PKCS#7 digital signature
+          // Pre-index all AcroForm field names document-wide so Form badge & Auto-Fill include off-screen pages
           try {
-            const verify = verifyPdfDigitalSignature(tab.bytes);
-            if (alive) setSigVerify(verify.hasSignature ? verify : null);
+            const fieldObjs = await proxy.getFieldObjects();
+            if (alive && fieldObjs) {
+              const byPageIdx = new Map<number, string[]>();
+              for (const [fieldName, widgets] of Object.entries(fieldObjs)) {
+                if (!Array.isArray(widgets)) continue;
+                for (const w of widgets as Array<{ page?: number }>) {
+                  const pIdx = typeof w?.page === "number" ? w.page : 0;
+                  const list = byPageIdx.get(pIdx);
+                  if (list) list.push(fieldName);
+                  else byPageIdx.set(pIdx, [fieldName]);
+                }
+              }
+              const initialCounts: Record<string, number> = {};
+              byPageIdx.forEach((names, pIdx) => {
+                const pageSpec = specs[pIdx];
+                if (!pageSpec) return;
+                formFieldNamesRef.current.set(pageSpec.id, names);
+                initialCounts[pageSpec.id] = names.length;
+              });
+              if (Object.keys(initialCounts).length > 0) {
+                setFormCountsByPage(initialCounts);
+              }
+            }
           } catch {
-            if (alive) setSigVerify(null);
+            // Non-critical: visible pages still report forms individually
+          }
+
+          // Check if PDF carries an embedded cryptographic PKCS#7 digital signature
+          // Only load node-forge when raw bytes actually contain `/ByteRange`
+          if (hasPdfByteRange(tab.bytes)) {
+            try {
+              const { verifyPdfDigitalSignature } = await import("../utils/pdfDigitalSign");
+              const verify = verifyPdfDigitalSignature(tab.bytes);
+              if (alive) setSigVerify(verify.hasSignature ? verify : null);
+            } catch {
+              if (alive) setSigVerify(null);
+            }
+          } else if (alive) {
+            setSigVerify(null);
           }
 
           // Load Bookmarks / Table of Contents if present
@@ -892,18 +1046,29 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       };
     }, [tab.id, unlockAttempt]);
 
-    // Ctrl + Mouse Wheel smooth zoom
+    // Ctrl + Mouse Wheel smooth zoom (rAF-coalesced so fast wheel ticks don't spam canvas re-renders)
     useEffect(() => {
       const vp = viewportRef.current;
       if (!vp) return;
+      let pendingDelta = 0;
+      let rafId: number | null = null;
       const onWheel = (e: WheelEvent) => {
         if (!e.ctrlKey && !e.metaKey) return;
         e.preventDefault();
-        const delta = e.deltaY < 0 ? 0.12 : -0.12;
-        setScale((s) => Math.max(0.4, Math.min(3.5, Number((s + delta).toFixed(2)))));
+        pendingDelta += e.deltaY < 0 ? 0.12 : -0.12;
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          const d = pendingDelta;
+          pendingDelta = 0;
+          setScale((s) => Math.max(0.4, Math.min(3.5, Number((s + d).toFixed(2)))));
+        });
       };
       vp.addEventListener("wheel", onWheel, { passive: false });
-      return () => vp.removeEventListener("wheel", onWheel);
+      return () => {
+        vp.removeEventListener("wheel", onWheel);
+        if (rafId !== null) window.cancelAnimationFrame(rafId);
+      };
     }, []);
 
     const fitWidth = useCallback(() => {
@@ -950,30 +1115,53 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     );
 
     const pushHistory = useCallback(() => {
-      setUndoStack((prev) => [...prev.slice(-39), { pages, annotations }]);
+      const snapshot = { pages: pagesRef.current, annotations: annotationsRef.current };
+      setUndoStack((prev) => [...prev.slice(-39), snapshot]);
       setRedoStack([]);
       onMarkDirty(true);
-    }, [pages, annotations, onMarkDirty]);
+    }, [onMarkDirty]);
 
     const handleUndo = useCallback(() => {
-      if (undoStack.length === 0) return;
-      const last = undoStack[undoStack.length - 1];
+      const stack = undoStackRef.current;
+      if (stack.length === 0) return;
+      const last = stack[stack.length - 1];
       setUndoStack((prev) => prev.slice(0, -1));
-      setRedoStack((r) => [...r, { pages, annotations }]);
+      setRedoStack((r) => [...r, { pages: pagesRef.current, annotations: annotationsRef.current }]);
       setPages(last.pages);
       setAnnotations(last.annotations);
       setSelectedId(null);
-    }, [undoStack, pages, annotations]);
+      onMarkDirty(true);
+    }, [onMarkDirty]);
 
     const handleRedo = useCallback(() => {
-      if (redoStack.length === 0) return;
-      const next = redoStack[redoStack.length - 1];
+      const stack = redoStackRef.current;
+      if (stack.length === 0) return;
+      const next = stack[stack.length - 1];
       setRedoStack((prev) => prev.slice(0, -1));
-      setUndoStack((u) => [...u, { pages, annotations }]);
+      setUndoStack((u) => [...u, { pages: pagesRef.current, annotations: annotationsRef.current }]);
       setPages(next.pages);
       setAnnotations(next.annotations);
       setSelectedId(null);
-    }, [redoStack, pages, annotations]);
+      onMarkDirty(true);
+    }, [onMarkDirty]);
+
+    const annotationsByPage = useMemo(() => {
+      const map = new Map<string, Annotation[]>();
+      for (const ann of annotations) {
+        const list = map.get(ann.pageId);
+        if (list) list.push(ann);
+        else map.set(ann.pageId, [ann]);
+      }
+      return map;
+    }, [annotations]);
+
+    const searchMatchSet = useMemo(() => new Set(searchMatches), [searchMatches]);
+
+    const handleActivatePage = useCallback((pageId: string) => {
+      if (activePageIdRef.current !== pageId) {
+        setActivePageId(pageId);
+      }
+    }, []);
 
     const handleAddAnnotation = useCallback(
       (ann: Annotation) => {
@@ -1161,35 +1349,34 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           pageNumbers
         );
         const tempProxy = await pdfjsLib.getDocument({ data: editedBytes.slice() }).promise;
-        const items: Array<{
-          canvas: HTMLCanvasElement;
-          pageWidthPt: number;
-          pageHeightPt: number;
-          ocrLines?: OcrLineResult[];
-        }> = [];
-
-        for (let i = 0; i < tempProxy.numPages; i++) {
-          setCompressProgress(`Compressing page ${i + 1} of ${tempProxy.numPages}...`);
-          const page = await tempProxy.getPage(i + 1);
-          const baseVp = page.getViewport({ scale: 1 });
-          const vp = page.getViewport({ scale: renderScale });
-          const c = document.createElement("canvas");
-          c.width = Math.round(vp.width);
-          c.height = Math.round(vp.height);
-          const ctx = c.getContext("2d")!;
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, c.width, c.height);
-          await page.render({ canvasContext: ctx, viewport: vp }).promise;
-          items.push({
-            canvas: c,
-            pageWidthPt: baseVp.width,
-            pageHeightPt: baseVp.height,
-            ocrLines: pages[i] ? ocrLayersByPage[pages[i].id] : undefined,
-          });
+        let compressedBytes: Uint8Array;
+        try {
+          compressedBytes = await streamCompressPdfToBytes(
+            tempProxy.numPages,
+            async (i) => {
+              setCompressProgress(`Compressing page ${i + 1} of ${tempProxy.numPages}...`);
+              const page = await tempProxy.getPage(i + 1);
+              const baseVp = page.getViewport({ scale: 1 });
+              const vp = page.getViewport({ scale: renderScale });
+              const c = document.createElement("canvas");
+              c.width = Math.round(vp.width);
+              c.height = Math.round(vp.height);
+              const ctx = c.getContext("2d")!;
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(0, 0, c.width, c.height);
+              await page.render({ canvasContext: ctx, viewport: vp }).promise;
+              return {
+                canvas: c,
+                pageWidthPt: baseVp.width,
+                pageHeightPt: baseVp.height,
+                ocrLines: pages[i] ? ocrLayersByPage[pages[i].id] : undefined,
+              };
+            },
+            jpegQ
+          );
+        } finally {
+          await tempProxy.destroy().catch(() => {});
         }
-
-        setCompressProgress("Packing compressed PDF...");
-        const compressedBytes = await compressCanvasesToPdfBytes(items, jpegQ);
         const origMb = (tab.bytes.length / (1024 * 1024)).toFixed(2);
         const newMb = (compressedBytes.length / (1024 * 1024)).toFixed(2);
         const pct = Math.max(0, Math.round((1 - compressedBytes.length / Math.max(tab.bytes.length, 1)) * 100));
@@ -1264,6 +1451,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           watermark,
           pageNumbers
         );
+        const { signPdfWithPfx } = await import("../utils/pdfDigitalSign");
         const { signedBytes, signer } = await signPdfWithPfx(editedBytes, pfxBytes, password, opts);
         await writeFileBytes(targetPath, signedBytes);
         const savedName = targetPath.split(/[/\\]/).pop() || `${base}_signed.pdf`;
@@ -1438,36 +1626,43 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           pageNumbers
         );
         const tempProxy = await pdfjsLib.getDocument({ data: editedBytes.slice() }).promise;
-        const renderScale = opts.dpi / 72;
-        const base = tab.title.replace(/\.pdf$/i, "");
-        const sep = outDir.endsWith("\\") || outDir.endsWith("/") ? "" : "\\";
-        const mime = opts.format === "jpg" ? "image/jpeg" : "image/png";
+        try {
+          const renderScale = opts.dpi / 72;
+          const base = tab.title.replace(/\.pdf$/i, "");
+          const sep = outDir.endsWith("\\") || outDir.endsWith("/") ? "" : "\\";
+          const mime = opts.format === "jpg" ? "image/jpeg" : "image/png";
 
-        for (let k = 0; k < targetIndices.length; k++) {
-          const idx = targetIndices[k];
-          setExportImagesProgress(
-            `Exporting page ${idx + 1} (${k + 1} / ${targetIndices.length}) at ${opts.dpi} DPI...`
-          );
-          const page = await tempProxy.getPage(idx + 1);
-          const vp = page.getViewport({ scale: renderScale });
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.round(vp.width);
-          canvas.height = Math.round(vp.height);
-          const ctx = canvas.getContext("2d")!;
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          for (let k = 0; k < targetIndices.length; k++) {
+            const idx = targetIndices[k];
+            setExportImagesProgress(
+              `Exporting page ${idx + 1} (${k + 1} / ${targetIndices.length}) at ${opts.dpi} DPI...`
+            );
+            const page = await tempProxy.getPage(idx + 1);
+            const vp = page.getViewport({ scale: renderScale });
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.round(vp.width);
+            canvas.height = Math.round(vp.height);
+            try {
+              const ctx = canvas.getContext("2d")!;
+              ctx.fillStyle = "#ffffff";
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+              await page.render({ canvasContext: ctx, viewport: vp }).promise;
 
-          const blob = await new Promise<Blob | null>((resolve) =>
-            canvas.toBlob(resolve, mime, opts.format === "jpg" ? 0.92 : undefined)
-          );
-          if (!blob) continue;
-          const bytes = new Uint8Array(await blob.arrayBuffer());
-          const numStr = String(idx + 1).padStart(2, "0");
-          await writeFileBytes(`${outDir}${sep}${base}_page_${numStr}.${opts.format}`, bytes);
+              const blob = await new Promise<Blob | null>((resolve) =>
+                canvas.toBlob(resolve, mime, opts.format === "jpg" ? 0.92 : undefined)
+              );
+              if (!blob) continue;
+              const bytes = new Uint8Array(await blob.arrayBuffer());
+              const numStr = String(idx + 1).padStart(2, "0");
+              await writeFileBytes(`${outDir}${sep}${base}_page_${numStr}.${opts.format}`, bytes);
+            } finally {
+              canvas.width = 0;
+              canvas.height = 0;
+            }
+          }
+        } finally {
+          await tempProxy.destroy().catch(() => {});
         }
-
-        await tempProxy.destroy();
         setShowExportImagesModal(false);
         onNotify(
           `Exported ${targetIndices.length} page(s) as ${opts.format.toUpperCase()} to ${outDir}`
@@ -2973,7 +3168,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                 return spreads.map((row, sIdx) => (
                   <div key={`spread-${sIdx}`} className="pdf-spread-row">
                     {row.map(({ spec, idx }) => (
-                      <div key={spec.id} onMouseEnter={() => setActivePageId(spec.id)}>
+                      <div key={spec.id} onPointerDown={() => handleActivatePage(spec.id)}>
                         <PdfPageCard
                           spec={spec}
                           index={idx}
@@ -2984,13 +3179,13 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                           style={style}
                           watermark={watermark}
                           pageNumbers={pageNumbers}
-                          annotations={annotations.filter((a) => a.pageId === spec.id)}
+                          annotations={annotationsByPage.get(spec.id) || EMPTY_ANNOTATIONS}
                           selectedId={selectedId}
                           forceEditId={forceEditId}
                           pendingStampUrl={pendingStampUrl}
                           pendingStampMeta={pendingStampMeta}
                           snapEnabled={snapEnabled}
-                          isSearchMatch={searchMatches.includes(spec.id)}
+                          isSearchMatch={searchMatchSet.has(spec.id)}
                           ocrLines={ocrLayersByPage[spec.id]}
                           formValues={formValues}
                           onFormValueChange={handleFormValueChange}
@@ -3011,7 +3206,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
               })()
             ) : (
               pages.map((spec, idx) => (
-                <div key={spec.id} onMouseEnter={() => setActivePageId(spec.id)}>
+                <div key={spec.id} onPointerDown={() => handleActivatePage(spec.id)}>
                   <PdfPageCard
                     spec={spec}
                     index={idx}
@@ -3022,13 +3217,13 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                     style={style}
                     watermark={watermark}
                     pageNumbers={pageNumbers}
-                    annotations={annotations.filter((a) => a.pageId === spec.id)}
+                    annotations={annotationsByPage.get(spec.id) || EMPTY_ANNOTATIONS}
                     selectedId={selectedId}
                     forceEditId={forceEditId}
                     pendingStampUrl={pendingStampUrl}
                     pendingStampMeta={pendingStampMeta}
                     snapEnabled={snapEnabled}
-                    isSearchMatch={searchMatches.includes(spec.id)}
+                    isSearchMatch={searchMatchSet.has(spec.id)}
                     ocrLines={ocrLayersByPage[spec.id]}
                     formValues={formValues}
                     onFormValueChange={handleFormValueChange}
@@ -3068,19 +3263,6 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           onDeleteSelected={() => selectedId && handleDeleteAnnotation(selectedId)}
         />
 
-        {showSignatureModal && (
-          <SignatureModal
-            onClose={() => setShowSignatureModal(false)}
-            onApply={(dataUrl) => {
-              setPendingStampMeta(null);
-              setPendingStampUrl(dataUrl);
-              setTool("signature");
-              setShowSignatureModal(false);
-              onNotify("Click anywhere on a page to place your signature.");
-            }}
-          />
-        )}
-
         {showStampModal && (
           <StampModal
             onClose={() => setShowStampModal(false)}
@@ -3098,101 +3280,116 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           />
         )}
 
-        {showCompressModal && (
-          <CompressPdfModal
-            currentBytesLength={tab.bytes.length}
-            busy={compressBusy}
-            progressText={compressProgress}
-            onClose={() => setShowCompressModal(false)}
-            onCompress={handleCompressPdf}
-          />
-        )}
+        <Suspense fallback={null}>
+          {showSignatureModal && (
+            <SignatureModal
+              onClose={() => setShowSignatureModal(false)}
+              onApply={(dataUrl) => {
+                setPendingStampMeta(null);
+                setPendingStampUrl(dataUrl);
+                setTool("signature");
+                setShowSignatureModal(false);
+                onNotify("Click anywhere on a page to place your signature.");
+              }}
+            />
+          )}
 
-        {showProtectModal && (
-          <ProtectPdfModal
-            busy={protectBusy}
-            onClose={() => setShowProtectModal(false)}
-            onProtect={handleProtectPdf}
-          />
-        )}
+          {showCompressModal && (
+            <CompressPdfModal
+              currentBytesLength={tab.bytes.length}
+              busy={compressBusy}
+              progressText={compressProgress}
+              onClose={() => setShowCompressModal(false)}
+              onCompress={handleCompressPdf}
+            />
+          )}
 
-        {showWatermarkModal && (
-          <WatermarkPageNumModal
-            watermark={watermark}
-            pageNumbers={pageNumbers}
-            onClose={() => setShowWatermarkModal(false)}
-            onApply={(wm, pn) => {
-              setWatermark(wm);
-              setPageNumbers(pn);
-              onMarkDirty(true);
-              setShowWatermarkModal(false);
-              onNotify("Updated watermark / page numbers (saved when you Save PDF).");
-            }}
-          />
-        )}
+          {showProtectModal && (
+            <ProtectPdfModal
+              busy={protectBusy}
+              onClose={() => setShowProtectModal(false)}
+              onProtect={handleProtectPdf}
+            />
+          )}
 
-        {showSplitModal && (
-          <SplitPdfModal
-            totalPages={pages.length}
-            busy={splitBusy}
-            onClose={() => setShowSplitModal(false)}
-            onSplit={handleSplitPdf}
-          />
-        )}
+          {showWatermarkModal && (
+            <WatermarkPageNumModal
+              watermark={watermark}
+              pageNumbers={pageNumbers}
+              onClose={() => setShowWatermarkModal(false)}
+              onApply={(wm, pn) => {
+                setWatermark(wm);
+                setPageNumbers(pn);
+                onMarkDirty(true);
+                setShowWatermarkModal(false);
+                onNotify("Updated watermark / page numbers (saved when you Save PDF).");
+              }}
+            />
+          )}
 
-        {showExportImagesModal && (
-          <ExportImagesModal
-            totalPages={pages.length}
-            currentPageIndex={activeIdx}
-            selectedCount={selectedPageIds.size}
-            busy={exportImagesBusy}
-            progressText={exportImagesProgress}
-            onClose={() => setShowExportImagesModal(false)}
-            onExport={handleExportImages}
-          />
-        )}
+          {showSplitModal && (
+            <SplitPdfModal
+              totalPages={pages.length}
+              busy={splitBusy}
+              onClose={() => setShowSplitModal(false)}
+              onSplit={handleSplitPdf}
+            />
+          )}
 
-        {showDigitalSignModal && (
-          <DigitalSignModal
-            totalPages={pages.length}
-            currentPageIndex={activeIdx}
-            busy={digitalSignBusy}
-            onClose={() => setShowDigitalSignModal(false)}
-            onSign={handleDigitalSignPdf}
-            onNotify={onNotify}
-          />
-        )}
+          {showExportImagesModal && (
+            <ExportImagesModal
+              totalPages={pages.length}
+              currentPageIndex={activeIdx}
+              selectedCount={selectedPageIds.size}
+              busy={exportImagesBusy}
+              progressText={exportImagesProgress}
+              onClose={() => setShowExportImagesModal(false)}
+              onExport={handleExportImages}
+            />
+          )}
 
-        {ocrModalData && (
-          <OcrModal
-            title={ocrModalData.title}
-            text={ocrModalData.text}
-            lineCount={ocrModalData.lineCount}
-            pageCount={ocrModalData.pageCount}
-            onClose={() => setOcrModalData(null)}
-            onExportSearchablePdf={createSearchablePdfFromOcr}
-          />
-        )}
+          {showDigitalSignModal && (
+            <DigitalSignModal
+              totalPages={pages.length}
+              currentPageIndex={activeIdx}
+              busy={digitalSignBusy}
+              onClose={() => setShowDigitalSignModal(false)}
+              onSign={handleDigitalSignPdf}
+              onNotify={onNotify}
+            />
+          )}
 
-        {showPrintStudio && pages.length > 0 && (
-          <PrintStudioModal
-            docTitle={tab.title}
-            sources={sources}
-            proxies={proxies}
-            pages={pages}
-            activePageIdx={activeIdx}
-            selectedPageIndices={pages
-              .map((p, i) => (selectedPageIds.has(p.id) ? i : -1))
-              .filter((i) => i >= 0)}
-            annotations={annotations}
-            formValues={formValues}
-            watermark={watermark}
-            pageNumbers={pageNumbers}
-            onSaveAsNewPdfTab={onOpenNewPdfTab}
-            onNotify={onNotify}
-            onClose={() => setShowPrintStudio(false)}
-          />
-        )}
+          {ocrModalData && (
+            <OcrModal
+              title={ocrModalData.title}
+              text={ocrModalData.text}
+              lineCount={ocrModalData.lineCount}
+              pageCount={ocrModalData.pageCount}
+              onClose={() => setOcrModalData(null)}
+              onExportSearchablePdf={createSearchablePdfFromOcr}
+            />
+          )}
+
+          {showPrintStudio && pages.length > 0 && (
+            <PrintStudioModal
+              docTitle={tab.title}
+              sources={sources}
+              proxies={proxies}
+              pages={pages}
+              activePageIdx={activeIdx}
+              selectedPageIndices={pages
+                .map((p, i) => (selectedPageIds.has(p.id) ? i : -1))
+                .filter((i) => i >= 0)}
+              annotations={annotations}
+              formValues={formValues}
+              watermark={watermark}
+              pageNumbers={pageNumbers}
+              onSaveAsNewPdfTab={onOpenNewPdfTab}
+              onNotify={onNotify}
+              onClose={() => setShowPrintStudio(false)}
+            />
+          )}
+        </Suspense>
       </div>
     );
   }

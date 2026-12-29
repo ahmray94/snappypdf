@@ -26,5 +26,20 @@ export default defineConfig({
   },
   build: {
     target: "es2022",
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (id.includes("pdfjs-dist")) return "vendor-pdfjs";
+          if (id.includes("pdf-lib")) return "vendor-pdflib";
+          if (id.includes("node-forge")) return "vendor-forge";
+          if (id.includes("xlsx")) return "vendor-xlsx";
+          if (id.includes("mammoth") || id.includes("docx")) return "vendor-docx";
+          if (id.includes("jszip")) return "vendor-jszip";
+          if (id.includes("utif")) return "vendor-utif";
+          if (id.includes("lucide-react")) return "vendor-icons";
+        },
+      },
+    },
   },
 });

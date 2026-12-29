@@ -1,6 +1,8 @@
-import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { DocKind, SheetData } from "../types/document";
-import { padColWidths, padSheetRows } from "./xlsxIO";
+import { padColWidths, padSheetRows } from "./sheetCore";
+import { base64ToBytes, bytesToBase64 } from "./binaryUtils";
+
+export { base64ToBytes, bytesToBase64 };
 
 export interface OfficeAutoFillProfile {
   fullName: string;
@@ -188,22 +190,6 @@ export function deleteCustomTemplate(id: string): CustomSavedTemplate[] {
     // ignore
   }
   return updated;
-}
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(bin);
-}
-
-export function base64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
 }
 
 function escapeHtml(str: string): string {
@@ -410,6 +396,7 @@ export function buildExpenseLogSheets(profile: OfficeAutoFillProfile): SheetData
 export async function buildChecklistPdfBytes(
   profile: OfficeAutoFillProfile
 ): Promise<Uint8Array> {
+  const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
   const doc = await PDFDocument.create();
   const page = doc.addPage([612, 792]);
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);

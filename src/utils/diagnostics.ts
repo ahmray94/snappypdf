@@ -15,7 +15,7 @@ export const AUTO_UPDATE_PREF_KEY = "snappypdf_auto_update_checks_v1";
 
 export const REPO_URLS = {
   source: "https://github.com/ahmray94/snappypdf",
-  releases: "https://github.com/ahmray94/snappypdf-releases",
+  releases: "https://github.com/ahmray94/snappypdf/releases",
   issues: "https://github.com/ahmray94/snappypdf/issues",
 } as const;
 

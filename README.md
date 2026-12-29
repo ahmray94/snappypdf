@@ -1,14 +1,14 @@
 # SnappyPDF
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-16a34a.svg)](LICENSE)
-[![Windows Download](https://img.shields.io/badge/Download-Windows%2010%2F11%20x64-2563eb.svg)](https://github.com/ahmray94/snappypdf-releases/releases/latest)
+[![Windows Download](https://img.shields.io/badge/Download-Windows%2010%2F11%20x64-2563eb.svg)](https://github.com/ahmray94/snappypdf/releases/latest)
 [![100% Free & Offline](https://img.shields.io/badge/100%25%20Free%20%26%20Offline-Zero%20Telemetry-0f172a.svg)](#privacy--security)
 
 A fast, lightweight, **100% free & open-source** Windows desktop all-in-one viewer & editor for **PDF**, **Multi-Page TIFF / Fax**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, **PowerPoint (`.pptx`)**, **Notes / Markdown / RTF / JSON**, and **Images** — built with **Tauri v2 (Rust + React/TypeScript)**.
 
 > Tiny standalone Windows installer (~2.5 MB), MSI installer (~3.1 MB), and portable `.exe` (~4.8 MB) with zero Python or runtime dependencies required on Windows 10/11 — **no subscriptions, no paywalls, no cloud uploads**.
 
-**[Download Latest Windows Release (`*-setup.exe`, `*.msi`, Portable `.exe`, `SHA256SUMS.txt`)](https://github.com/ahmray94/snappypdf-releases/releases/latest)**
+**[Download Latest Windows Release (`*-setup.exe`, `*.msi`, Portable `.exe`, `SHA256SUMS.txt`)](https://github.com/ahmray94/snappypdf/releases/latest)**
 
 ---
 

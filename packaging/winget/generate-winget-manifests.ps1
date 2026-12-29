@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 $tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
 $verNum = $tag.TrimStart("v")
 
-$baseUrl = "https://github.com/ahmray94/snappypdf-releases/releases/download/$tag"
+$baseUrl = "https://github.com/ahmray94/snappypdf/releases/download/$tag"
 $sumsUrl = "$baseUrl/SHA256SUMS.txt"
 $setupFile = "SnappyPDF_${verNum}_x64-setup.exe"
 $setupUrl = "$baseUrl/$setupFile"
@@ -86,7 +86,7 @@ Tags:
   - fax
   - office
   - tauri
-ReleaseNotesUrl: https://github.com/ahmray94/snappypdf-releases/releases/tag/$tag
+ReleaseNotesUrl: https://github.com/ahmray94/snappypdf/releases/tag/$tag
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
 "@

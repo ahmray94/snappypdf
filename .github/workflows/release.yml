@@ -45,7 +45,7 @@ jobs:
       - name: Build Tauri Windows installers & portable executable
         run: npm run tauri build
 
-      - name: Publish release assets to public releases repo (or current repo fallback)
+      - name: Publish release assets to main repo (and mirror to snappypdf-releases if configured)
         shell: pwsh
         env:
           RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
@@ -54,16 +54,6 @@ jobs:
         run: |
           $pkg = Get-Content package.json | ConvertFrom-Json
           $tag = if ($env:GITHUB_REF -like "refs/tags/*") { $env:GITHUB_REF_NAME } else { "v$($pkg.version)" }
-
-          if ($env:RELEASES_TOKEN) {
-            $env:GH_TOKEN = $env:RELEASES_TOKEN
-            $targetRepo = $env:PUBLIC_RELEASES_REPO
-            Write-Host "Publishing $tag to public releases repo: $targetRepo"
-          } else {
-            $env:GH_TOKEN = $env:GITHUB_TOKEN
-            $targetRepo = $env:GITHUB_REPOSITORY
-            Write-Host "RELEASES_TOKEN not set; falling back to current repo: $targetRepo"
-          }
 
           $assets = @()
           $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -96,10 +86,25 @@ jobs:
             '- **Checksums (`SHA256SUMS.txt`)** — SHA-256 verification hashes for all release files.'
           ) -join "`n"
 
-          gh release view $tag --repo $targetRepo *> $null
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host "Release $tag already exists on $targetRepo; uploading assets with --clobber..."
-            gh release upload $tag @assets --repo $targetRepo --clobber
-          } else {
-            gh release create $tag @assets --repo $targetRepo --title "SnappyPDF $tag" --notes $notes
+          function Publish-ToRepo([string]$targetRepo, [string]$token) {
+            $env:GH_TOKEN = $token
+            Write-Host "Publishing $tag to $targetRepo ..."
+            gh release view $tag --repo $targetRepo *> $null
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "Release $tag already exists on $targetRepo; uploading assets with --clobber..."
+              gh release upload $tag @assets --repo $targetRepo --clobber
+            } else {
+              gh release create $tag @assets --repo $targetRepo --title "SnappyPDF $tag" --notes $notes
+            }
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed publishing $tag to $targetRepo"
+            }
+          }
+
+          # 1. Always publish directly to the main public repository (ahmray94/snappypdf)
+          Publish-ToRepo $env:GITHUB_REPOSITORY $env:GITHUB_TOKEN
+
+          # 2. Also mirror to snappypdf-releases if RELEASES_TOKEN is set (keeps v1.0.1-v1.2.0 updaters seamless)
+          if ($env:RELEASES_TOKEN -and $env:PUBLIC_RELEASES_REPO -ne $env:GITHUB_REPOSITORY) {
+            Publish-ToRepo $env:PUBLIC_RELEASES_REPO $env:RELEASES_TOKEN
           }

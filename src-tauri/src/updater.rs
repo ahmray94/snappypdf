@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{BufWriter, Write};
 
-const GITHUB_REPO: &str = "ahmray94/snappypdf-releases";
+const GITHUB_REPO: &str = "ahmray94/snappypdf";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateCheckResult {

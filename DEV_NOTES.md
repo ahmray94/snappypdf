@@ -1,6 +1,6 @@
 # SnappyPDF — Development Notes & Cross-PC Handoff
 
-> **Last Updated:** 2026-12-29 (v1.2.0 — Phase 2 Distribution, Trust & Polish)
+> **Last Updated:** 2026-12-29 (v1.2.1 — Unified Public Repo & Releases)
 > **Public Source Repo:** `ahmray94/snappypdf` (Public — MIT License, 100% Free & Open Source)
 > **Public Showcase & Releases Repo:** `ahmray94/snappypdf-releases` (Public Windows binary releases)
 
@@ -14,12 +14,10 @@ Use this file to catch up instantly when switching PCs. Just tell Antigravity: *
   - All features (True Permanent Redaction, AES-256 PDF 2.0 Encryption, Metadata Sanitization, Digital PFX Signing, Offline OCR, Scanner, Print Studio, PDF Compare, Multi-Page TIFF/Fax, Office Editors) are completely free with **zero Pro tiers, paywalls, or license gates**.
   - **`ahmray94/snappypdf` (Public):** Full MIT-licensed source code + GitHub Actions CI.
   - **`ahmray94/snappypdf-releases` (Public):** Showcase `README.md` and Windows binary releases (`*-setup.exe`, `*.msi`, `snappypdf.exe`).
-- **CI Publishing Secret:**
-  - `RELEASES_TOKEN` secret in `ahmray94/snappypdf` → Settings → Secrets and variables → Actions (Fine-Grained PAT scoped to `ahmray94/snappypdf-releases` with `Contents: Read and write`).
-  - `.github/workflows/release.yml` runs typecheck, Vitest suite, Rust tests, and `npm run tauri build`, then publishes NSIS setup, MSI, and portable `snappypdf.exe` to `ahmray94/snappypdf-releases` on `v*` tags.
+- **CI Publishing:**
+  - `.github/workflows/release.yml` runs typecheck, Vitest suite, Rust tests, and `npm run tauri build`, then publishes NSIS setup, MSI, portable `snappypdf.exe`, and `SHA256SUMS.txt` directly to **`ahmray94/snappypdf`** (and mirrors to `ahmray94/snappypdf-releases` if `RELEASES_TOKEN` is set so older `v1.0.1–v1.2.0` installs also auto-update seamlessly).
 - **Auto-Updater:**
-  - `src-tauri/src/updater.rs` points to `GITHUB_REPO = "ahmray94/snappypdf-releases"`.
-  - Note: Existing `v1.0.0` installs pointed to `ahmray94/snappypdf` and auto-update or can install `v1.1.0+` from `ahmray94/snappypdf-releases`.
+  - `src-tauri/src/updater.rs` points directly to `GITHUB_REPO = "ahmray94/snappypdf"`. Both `v1.0.0` installs and `v1.0.1–v1.2.0` installs auto-update cleanly to `v1.2.1+`.
 - **Optional Free Windows Code Signing (Zero SmartScreen Warnings):**
   - Publish a free `.msix` package on the **Microsoft Store** (Individual Developer Accounts are **$0 / free** at `storedeveloper.microsoft.com`, and Microsoft signs the `.msix` for free upon certification).
 

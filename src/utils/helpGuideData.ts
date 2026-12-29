@@ -1,4 +1,4 @@
-export const HELP_GUIDE_VERSION = "1.3.0";
+export const HELP_GUIDE_VERSION = "1.3.1";
 
 export type HelpCategoryId =
   | "merge"
@@ -242,14 +242,22 @@ export const HELP_CARDS: HelpFeatureCard[] = [
   {
     id: "quick-stamps-snap",
     category: "pdf",
-    title: "Quick Checklist Stamps, Saved Stamp Library & Smart Snap",
-    badge: "Updated in v0.9.5",
+    title: "Quick Checklist Stamps, Stamp Size & Saved Library",
+    badge: "Updated in v1.3.1",
     accent: "#16a34a",
     iconName: "stamp",
     summary:
-      "Check off long lists in seconds, save your own custom text & company logo stamps permanently, and auto-align everything with page lines.",
-    flowSteps: ["Click [✓], [✗], or Stamp", "Save custom text or logo", "Smart Snap aligns to line", "Click to place (Esc when done)"],
+      "Check off long lists in seconds, set your preferred stamp size once and forget it, save custom text & logo stamps permanently, and auto-align everything with page lines.",
+    flowSteps: ["Click [✓], [✗], or Stamp", "Set Default Stamp Size (40–180%)", "Smart Snap aligns to line", "Click to place (Esc when done)"],
     bullets: [
+      {
+        label: "Set-and-Forget Stamp Size",
+        detail: "Adjust the Stamp Size slider or presets (60%–150%) right inside the Stamp Library or the bottom toolbar — saved automatically for all future stamps.",
+      },
+      {
+        label: "Compact IN PROGRESS Stamp",
+        detail: "Now sized cleanly to fit right beside checklist rows and status boxes without crowding the page.",
+      },
       {
         label: "[✓] Check Box & [✗] X Box",
         detail: "Stay active after each click so you can rapidly stamp down an entire checklist. Press Esc when finished.",
@@ -514,7 +522,7 @@ export const HELP_CARDS: HelpFeatureCard[] = [
     accent: "#8b5cf6",
     iconName: "palette",
     summary:
-      "Click the Palette icon on the top bar to personalize SnappyPDF with 4 workspace styles (Atelier Paper, Obsidian Precision, Nordic Studio, Swiss Minimal), 8 Light/Dark palettes, custom accent colors, desk backdrops, and Windows Explorer right-click toggle.",
+      "Click the Palette icon on the top bar to personalize SnappyPDF with 4 workspace styles (Atelier Paper, Obsidian Precision, Nordic Studio, Swiss Minimal), 8 Light/Dark palettes, custom accent colors, desk backdrops, Default PDF Zoom (Fit Page Width, Fit Page, 100%, 115%), and Windows Explorer right-click toggle.",
   },
   {
     id: "updates-recovery",

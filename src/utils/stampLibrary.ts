@@ -28,6 +28,45 @@ export function getStickyNotePalette(hex: string) {
 }
 
 const CUSTOM_STAMPS_KEY = "snappypdf_custom_stamps_v1";
+const STAMP_SCALE_KEY = "snappypdf_stamp_scale_v1";
+
+export const STAMP_SCALE_EVENT = "snappypdf-stamp-scale-change";
+export const DEFAULT_STAMP_SCALE = 1.0;
+export const MIN_STAMP_SCALE = 0.4;
+export const MAX_STAMP_SCALE = 1.8;
+
+export function clampStampScale(val: number): number {
+  if (!Number.isFinite(val)) return DEFAULT_STAMP_SCALE;
+  return Math.max(MIN_STAMP_SCALE, Math.min(MAX_STAMP_SCALE, Number(val.toFixed(2))));
+}
+
+export function loadStampScale(): number {
+  try {
+    const raw = localStorage.getItem(STAMP_SCALE_KEY);
+    if (!raw) return DEFAULT_STAMP_SCALE;
+    return clampStampScale(parseFloat(raw));
+  } catch {
+    return DEFAULT_STAMP_SCALE;
+  }
+}
+
+export function saveStampScale(scale: number): number {
+  const clamped = clampStampScale(scale);
+  try {
+    localStorage.setItem(STAMP_SCALE_KEY, String(clamped));
+  } catch {
+    // Ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent<number>(STAMP_SCALE_EVENT, { detail: clamped }));
+  }
+  return clamped;
+}
+
+export function computeScaledStampWidth(baseWidthFraction: number, scaleMultiplier: number): number {
+  const safeScale = clampStampScale(scaleMultiplier);
+  return Math.max(0.016, Math.min(0.85, baseWidthFraction * safeScale));
+}
 
 export function loadCustomStamps(): SavedCustomStamp[] {
   try {

@@ -26,6 +26,11 @@ import {
   SURFACE_STYLES,
   UiDensity,
 } from "../utils/themeEngine";
+import {
+  PdfDefaultZoom,
+  loadDefaultPdfZoom,
+  saveDefaultPdfZoom,
+} from "../utils/dropPrefs";
 
 interface AppearanceModalProps {
   config: AppearanceConfig;
@@ -52,6 +57,9 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
 }) => {
   const [explorerMenuOn, setExplorerMenuOn] = useState<boolean | null>(null);
   const [explorerBusy, setExplorerBusy] = useState(false);
+  const [defaultPdfZoom, setDefaultPdfZoom] = useState<PdfDefaultZoom>(() =>
+    loadDefaultPdfZoom()
+  );
 
   useEffect(() => {
     if (!isTauriEnv()) return;
@@ -245,6 +253,32 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 {b.id === "dots" && <Grid2x2 size={12} />}
                 {b.id === "paper" && <Sparkles size={12} />}
                 {b.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Default PDF Zoom on Open */}
+        <div className="appearance-section">
+          <div className="appearance-label">Default PDF Zoom on Open</div>
+          <div className="segmented-control">
+            {(
+              [
+                { id: "fit-width", label: "Fit Width" },
+                { id: "fit-page", label: "Fit Page" },
+                { id: "100", label: "100%" },
+                { id: "115", label: "115%" },
+              ] as Array<{ id: PdfDefaultZoom; label: string }>
+            ).map((z) => (
+              <button
+                key={z.id}
+                className={`seg-btn ${defaultPdfZoom === z.id ? "active" : ""}`}
+                onClick={() => {
+                  setDefaultPdfZoom(z.id);
+                  saveDefaultPdfZoom(z.id);
+                }}
+              >
+                {z.label}
               </button>
             ))}
           </div>

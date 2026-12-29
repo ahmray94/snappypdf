@@ -13,7 +13,13 @@ import {
 } from "../types/document";
 import { getHighContrastCursor } from "../utils/cursors";
 import { LayoutBox, SnapGuideLine, computeLayoutSnap } from "../utils/snapGuides";
-import { STICKY_NOTE_COLORS, getStickyNotePalette } from "../utils/stampLibrary";
+import {
+  STAMP_SCALE_EVENT,
+  STICKY_NOTE_COLORS,
+  computeScaledStampWidth,
+  getStickyNotePalette,
+  loadStampScale,
+} from "../utils/stampLibrary";
 
 interface AnnotationLayerProps {
   pageId: string;
@@ -97,6 +103,16 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = React.memo(({
   const measureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const [draftPoints, setDraftPoints] = useState<Point[] | null>(null);
   const [activeGuides, setActiveGuides] = useState<SnapGuideLine[]>([]);
+  const [stampScale, setStampScale] = useState<number>(() => loadStampScale());
+
+  useEffect(() => {
+    const onScale = (e: Event) => {
+      const next = (e as CustomEvent<number>).detail;
+      if (typeof next === "number") setStampScale(next);
+    };
+    window.addEventListener(STAMP_SCALE_EVENT, onScale);
+    return () => window.removeEventListener(STAMP_SCALE_EVENT, onScale);
+  }, []);
   const [hoverPreview, setHoverPreview] = useState<{
     x: number;
     y: number;
@@ -202,15 +218,20 @@ export const AnnotationLayer: React.FC<AnnotationLayerProps> = React.memo(({
       tool === "imageStamp" ? pendingStampMeta?.dataUrl || pendingStampUrl : pendingStampUrl;
     if (!activeUrl) return { w: 0.26, h: 0.14, keepActive: false, url: null };
     if (tool === "imageStamp" && pendingStampMeta) {
-      const w = Math.max(0.025, Math.min(0.85, pendingStampMeta.widthFraction));
+      const w = computeScaledStampWidth(pendingStampMeta.widthFraction, stampScale);
       const pxW = w * width;
       const pxH = pxW / Math.max(0.2, pendingStampMeta.aspectRatio);
-      const h = Math.max(0.02, Math.min(0.85, pxH / Math.max(1, height)));
+      const h = Math.max(0.014, Math.min(0.85, pxH / Math.max(1, height)));
       return { w, h, keepActive: Boolean(pendingStampMeta.keepToolActive), url: activeUrl };
     }
+    if (tool === "imageStamp") {
+      const w = computeScaledStampWidth(0.28, stampScale);
+      const h = Math.max(0.02, Math.min(0.85, 0.2 * stampScale));
+      return { w, h, keepActive: false, url: activeUrl };
+    }
     return {
-      w: tool === "signature" ? 0.26 : 0.28,
-      h: tool === "signature" ? 0.09 : 0.2,
+      w: 0.26,
+      h: 0.09,
       keepActive: false,
       url: activeUrl,
     };

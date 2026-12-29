@@ -138,6 +138,11 @@ import {
 } from "../utils/snapGuides";
 import { ReviewItemStatus, summarizeReviewItems } from "../utils/stampLibrary";
 import {
+  PdfDefaultZoom,
+  loadDefaultPdfZoom,
+  saveDefaultPdfZoom,
+} from "../utils/dropPrefs";
+import {
   OfficeAutoFillProfile,
   loadAutoFillProfile,
   matchFormFieldToProfile,
@@ -978,6 +983,9 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     } | null>(null);
 
     const [scale, setScale] = useState(1.15);
+    const [defaultPdfZoom, setDefaultPdfZoom] = useState<PdfDefaultZoom>(() =>
+      loadDefaultPdfZoom()
+    );
     const [tool, setTool] = useState<ToolType>("select");
     const [style, setStyle] = useState<ToolStyle>(DEFAULT_STYLE);
     const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1106,6 +1114,43 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
               rotation: 0,
             });
           }
+
+          // Apply persisted Default PDF Zoom once on initial open (no flash or loop)
+          const zoomPref = loadDefaultPdfZoom();
+          if (zoomPref === "100") {
+            setScale(1.0);
+          } else if (zoomPref === "115") {
+            setScale(1.15);
+          } else if (proxy.numPages > 0) {
+            try {
+              const firstPage = await proxy.getPage(1);
+              const firstVp = firstPage.getViewport({ scale: 1 });
+              if (!alive) return;
+              const vpEl = viewportRef.current;
+              if (vpEl && vpEl.clientWidth > 100) {
+                const availW = Math.max(320, vpEl.clientWidth - 72);
+                if (zoomPref === "fit-width") {
+                  setScale(
+                    Math.max(0.35, Math.min(2.5, Number((availW / firstVp.width).toFixed(2))))
+                  );
+                } else {
+                  const availH = Math.max(320, vpEl.clientHeight - 135);
+                  setScale(
+                    Math.max(
+                      0.4,
+                      Math.min(
+                        2.5,
+                        Number(Math.min(availW / firstVp.width, availH / firstVp.height).toFixed(2))
+                      )
+                    )
+                  );
+                }
+              }
+            } catch {
+              // Keep initial scale if page 1 metrics aren't available
+            }
+          }
+
           setPages(specs);
           setActivePageId(specs[0]?.id || null);
 
@@ -1289,6 +1334,43 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       }
       return map;
     }, [annotations]);
+
+    const customFormFieldsByPage = useMemo(() => {
+      const map = new Map<string, CustomFormFieldSpec[]>();
+      for (const f of customFormFields) {
+        const list = map.get(f.pageId);
+        if (list) list.push(f);
+        else map.set(f.pageId, [f]);
+      }
+      return map;
+    }, [customFormFields]);
+
+    const handlePlaceFormField = useCallback(
+      (f: CustomFormFieldSpec) => {
+        setCustomFormFields((prev) => [...prev, f]);
+        onMarkDirty(true);
+      },
+      [onMarkDirty]
+    );
+
+    const handleUpdateFormField = useCallback(
+      (id: string, patch: Partial<CustomFormFieldSpec>) => {
+        setCustomFormFields((prev) =>
+          prev.map((f) => (f.id === id ? { ...f, ...patch } : f))
+        );
+        onMarkDirty(true);
+      },
+      [onMarkDirty]
+    );
+
+    const handleDeleteFormField = useCallback(
+      (id: string) => {
+        setCustomFormFields((prev) => prev.filter((f) => f.id !== id));
+        setSelectedFormFieldId((cur) => (cur === id ? null : cur));
+        onMarkDirty(true);
+      },
+      [onMarkDirty]
+    );
 
     const searchMatchSet = useMemo(() => new Set(searchMatches), [searchMatches]);
 
@@ -3090,6 +3172,39 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                       </button>
                     </>
                   )}
+                  <div
+                    style={{
+                      padding: "5px 8px",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
+                      fontSize: 11.5,
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    <span>Default Zoom:</span>
+                    <select
+                      value={defaultPdfZoom}
+                      onChange={(e) => {
+                        const val = e.target.value as PdfDefaultZoom;
+                        setDefaultPdfZoom(val);
+                        saveDefaultPdfZoom(val);
+                        if (val === "fit-width") fitWidth();
+                        else if (val === "fit-page") fitPage();
+                        else if (val === "100") setScale(1.0);
+                        else if (val === "115") setScale(1.15);
+                      }}
+                      className="subbar-select"
+                      style={{ maxWidth: 130 }}
+                      title="Default zoom level when opening PDFs"
+                    >
+                      <option value="fit-width">Fit Width</option>
+                      <option value="fit-page">Fit Page</option>
+                      <option value="100">100%</option>
+                      <option value="115">115%</option>
+                    </select>
+                  </div>
                   {ocrLanguages.length > 1 && (
                     <div
                       style={{
@@ -3864,24 +3979,12 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                           batesNumbers={batesNumbers}
                           formDesignerActive={formDesignerActive}
                           formPlaceType={formPlaceType}
-                          customFormFields={customFormFields.filter((f) => f.pageId === spec.id) || EMPTY_CUSTOM_FIELDS}
+                          customFormFields={customFormFieldsByPage.get(spec.id) || EMPTY_CUSTOM_FIELDS}
                           selectedFormFieldId={selectedFormFieldId}
                           onSelectFormField={setSelectedFormFieldId}
-                          onPlaceFormField={(f) => {
-                            setCustomFormFields((prev) => [...prev, f]);
-                            onMarkDirty(true);
-                          }}
-                          onUpdateFormField={(id, patch) => {
-                            setCustomFormFields((prev) =>
-                              prev.map((f) => (f.id === id ? { ...f, ...patch } : f))
-                            );
-                            onMarkDirty(true);
-                          }}
-                          onDeleteFormField={(id) => {
-                            setCustomFormFields((prev) => prev.filter((f) => f.id !== id));
-                            if (selectedFormFieldId === id) setSelectedFormFieldId(null);
-                            onMarkDirty(true);
-                          }}
+                          onPlaceFormField={handlePlaceFormField}
+                          onUpdateFormField={handleUpdateFormField}
+                          onDeleteFormField={handleDeleteFormField}
                           annotations={annotationsByPage.get(spec.id) || EMPTY_ANNOTATIONS}
                           selectedId={selectedId}
                           forceEditId={forceEditId}
@@ -3923,24 +4026,12 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                     batesNumbers={batesNumbers}
                     formDesignerActive={formDesignerActive}
                     formPlaceType={formPlaceType}
-                    customFormFields={customFormFields.filter((f) => f.pageId === spec.id) || EMPTY_CUSTOM_FIELDS}
+                    customFormFields={customFormFieldsByPage.get(spec.id) || EMPTY_CUSTOM_FIELDS}
                     selectedFormFieldId={selectedFormFieldId}
                     onSelectFormField={setSelectedFormFieldId}
-                    onPlaceFormField={(f) => {
-                      setCustomFormFields((prev) => [...prev, f]);
-                      onMarkDirty(true);
-                    }}
-                    onUpdateFormField={(id, patch) => {
-                      setCustomFormFields((prev) =>
-                        prev.map((f) => (f.id === id ? { ...f, ...patch } : f))
-                      );
-                      onMarkDirty(true);
-                    }}
-                    onDeleteFormField={(id) => {
-                      setCustomFormFields((prev) => prev.filter((f) => f.id !== id));
-                      if (selectedFormFieldId === id) setSelectedFormFieldId(null);
-                      onMarkDirty(true);
-                    }}
+                    onPlaceFormField={handlePlaceFormField}
+                    onUpdateFormField={handleUpdateFormField}
+                    onDeleteFormField={handleDeleteFormField}
                     annotations={annotationsByPage.get(spec.id) || EMPTY_ANNOTATIONS}
                     selectedId={selectedId}
                     forceEditId={forceEditId}

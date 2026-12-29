@@ -4,6 +4,15 @@ import { buildEditedPdfBytes, parsePageRanges } from "../utils/pdfExport";
 import { evaluateSheetGrid, formatCellDisplay } from "../utils/sheetCore";
 import { markdownToHtml, plainTextToRtf, rtfToPlainText } from "../utils/textIO";
 import { sanitizeHtml } from "../utils/htmlSanitize";
+import {
+  DEFAULT_STAMP_SCALE,
+  STAMP_SCALE_EVENT,
+  clampStampScale,
+  computeScaledStampWidth,
+  loadStampScale,
+  saveStampScale,
+} from "../utils/stampLibrary";
+import { loadDefaultPdfZoom, saveDefaultPdfZoom } from "../utils/dropPrefs";
 import { Annotation, PageSpec, SheetData } from "../types/document";
 
 describe("PDF Export & Range Parsing", () => {
@@ -134,5 +143,43 @@ describe("Text, RTF & Markdown utilities", () => {
     expect(rendered).toContain('href="https://example.com"');
     expect(rendered).not.toContain('href="javascript:');
     expect(rendered).not.toContain("<script");
+  });
+});
+
+describe("Stamp Scale & Default PDF Zoom Preferences", () => {
+  it("clamps, persists, dispatches event, and scales stamp widths safely", () => {
+    localStorage.clear();
+    expect(loadStampScale()).toBe(DEFAULT_STAMP_SCALE);
+    expect(clampStampScale(NaN)).toBe(DEFAULT_STAMP_SCALE);
+    expect(clampStampScale(0.1)).toBe(0.4);
+    expect(clampStampScale(5)).toBe(1.8);
+
+    let eventDetail: number | null = null;
+    const handler = (e: Event) => {
+      eventDetail = (e as CustomEvent<number>).detail;
+    };
+    window.addEventListener(STAMP_SCALE_EVENT, handler);
+    try {
+      const saved = saveStampScale(0.75);
+      expect(saved).toBe(0.75);
+      expect(loadStampScale()).toBe(0.75);
+      expect(eventDetail).toBe(0.75);
+      expect(computeScaledStampWidth(0.2, 0.75)).toBeCloseTo(0.15, 5);
+      expect(computeScaledStampWidth(0.01, 0.4)).toBe(0.016);
+      expect(computeScaledStampWidth(0.7, 1.8)).toBe(0.85);
+    } finally {
+      window.removeEventListener(STAMP_SCALE_EVENT, handler);
+    }
+  });
+
+  it("defaults PDF zoom to fit-width and persists user selection", () => {
+    localStorage.clear();
+    expect(loadDefaultPdfZoom()).toBe("fit-width");
+    saveDefaultPdfZoom("fit-page");
+    expect(loadDefaultPdfZoom()).toBe("fit-page");
+    saveDefaultPdfZoom("100");
+    expect(loadDefaultPdfZoom()).toBe("100");
+    localStorage.setItem("snappypdf_default_pdf_zoom_v1", "invalid");
+    expect(loadDefaultPdfZoom()).toBe("fit-width");
   });
 });

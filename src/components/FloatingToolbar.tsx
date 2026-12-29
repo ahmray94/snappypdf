@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowUpRight,
   Bold,
@@ -21,6 +21,13 @@ import {
   Wand2,
 } from "lucide-react";
 import { FontFamily, ToolStyle, ToolType } from "../types/document";
+import {
+  MAX_STAMP_SCALE,
+  MIN_STAMP_SCALE,
+  STAMP_SCALE_EVENT,
+  loadStampScale,
+  saveStampScale,
+} from "../utils/stampLibrary";
 
 interface FloatingToolbarProps {
   tool: ToolType;
@@ -74,9 +81,21 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
   showWhiteoutRedact = true,
   activeStampLabel,
 }) => {
+  const [stampScale, setStampScale] = useState<number>(() => loadStampScale());
+
+  useEffect(() => {
+    const onScale = (e: Event) => {
+      const next = (e as CustomEvent<number>).detail;
+      if (typeof next === "number") setStampScale(next);
+    };
+    window.addEventListener(STAMP_SCALE_EVENT, onScale);
+    return () => window.removeEventListener(STAMP_SCALE_EVENT, onScale);
+  }, []);
+
   const showDrawStyle = tool === "pen" || tool === "highlighter";
   const showShapeStyle = tool === "rect" || tool === "ellipse" || tool === "line" || tool === "arrow";
   const showTextStyle = tool === "text";
+  const showStampStyle = tool === "imageStamp";
   const hint =
     tool === "imageStamp" && activeStampLabel
       ? `Click anywhere on the page to stamp "${activeStampLabel}" • Esc to finish`
@@ -105,8 +124,40 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
       )}
 
       {/* Contextual style bar — clean presets instead of clutter */}
-      {(showDrawStyle || showShapeStyle || showTextStyle || hasSelection) && (
+      {(showDrawStyle || showShapeStyle || showTextStyle || showStampStyle || hasSelection) && (
         <div className="floating-subbar">
+          {showStampStyle && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text-secondary)" }}>
+                Stamp Size:
+              </span>
+              <input
+                type="range"
+                min={MIN_STAMP_SCALE}
+                max={MAX_STAMP_SCALE}
+                step={0.05}
+                value={stampScale}
+                onChange={(e) => setStampScale(saveStampScale(parseFloat(e.target.value)))}
+                style={{ width: 92, accentColor: "var(--accent)", cursor: "pointer" }}
+                title="Adjust default stamp size (saved automatically)"
+              />
+              <span style={{ fontSize: 11.5, fontWeight: 700, minWidth: 34, color: "var(--accent)" }}>
+                {Math.round(stampScale * 100)}%
+              </span>
+              {[0.6, 0.8, 1.0, 1.25].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`icon-btn ${Math.abs(stampScale - preset) < 0.03 ? "active" : ""}`}
+                  style={{ height: 22, padding: "0 6px", fontSize: 10.5 }}
+                  onClick={() => setStampScale(saveStampScale(preset))}
+                >
+                  {Math.round(preset * 100)}%
+                </button>
+              ))}
+            </div>
+          )}
+
           {(showDrawStyle || showShapeStyle || showTextStyle) && (
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               {(tool === "highlighter" ? HIGHLIGHT_COLORS : COLORS).map((c) => (
@@ -236,7 +287,7 @@ export const FloatingToolbar: React.FC<FloatingToolbarProps> = ({
 
           {hasSelection && (
             <>
-              {(showDrawStyle || showShapeStyle || showTextStyle) && <div className="divider-v" />}
+              {(showDrawStyle || showShapeStyle || showTextStyle || showStampStyle) && <div className="divider-v" />}
               <button
                 className="icon-btn"
                 style={{ height: 26, color: "#ef4444", fontSize: 11.5 }}

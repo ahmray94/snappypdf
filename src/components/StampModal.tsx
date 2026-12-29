@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   BookmarkPlus,
   CheckSquare,
@@ -11,13 +11,28 @@ import {
 } from "lucide-react";
 import { StampCategory, StampPlacementMeta } from "../types/document";
 import {
+  DEFAULT_STAMP_SCALE,
+  MAX_STAMP_SCALE,
+  MIN_STAMP_SCALE,
+  STAMP_SCALE_EVENT,
   SavedCustomStamp,
   addCustomStamp,
   loadCustomStamps,
+  loadStampScale,
   removeCustomStamp,
   resizeImageToStampDataUrl,
+  saveStampScale,
 } from "../utils/stampLibrary";
 import { pickOpenFiles } from "../utils/tauriBridge";
+
+const stampDataUrlCache = new Map<string, string>();
+const STAMP_SIZE_PRESETS = [
+  { label: "60%", val: 0.6 },
+  { label: "80%", val: 0.8 },
+  { label: "100%", val: 1.0 },
+  { label: "125%", val: 1.25 },
+  { label: "150%", val: 1.5 },
+];
 
 interface StampModalProps {
   onClose: () => void;
@@ -41,6 +56,10 @@ export function todayFormatted(): string {
 
 export function renderSquareMarkDataUrl(kind: "check" | "x", color?: string): string {
   const strokeColor = color || (kind === "check" ? "#15803d" : "#dc2626");
+  const cacheKey = `sq:${kind}:${strokeColor}`;
+  const cached = stampDataUrlCache.get(cacheKey);
+  if (cached) return cached;
+
   const fillTint =
     kind === "check" ? "rgba(22, 163, 74, 0.12)" : "rgba(220, 38, 38, 0.10)";
 
@@ -81,13 +100,24 @@ export function renderSquareMarkDataUrl(kind: "check" | "x", color?: string): st
   }
   ctx.stroke();
 
-  return canvas.toDataURL("image/png");
+  const out = canvas.toDataURL("image/png");
+  stampDataUrlCache.set(cacheKey, out);
+  return out;
 }
 
-export function renderStampDataUrl(label: string, color: string, subtext?: string): string {
+export function renderStampDataUrl(
+  label: string,
+  color: string,
+  subtext?: string,
+  compact = false
+): string {
+  const cacheKey = `st:${label}:${color}:${subtext || ""}:${compact ? 1 : 0}`;
+  const cached = stampDataUrlCache.get(cacheKey);
+  if (cached) return cached;
+
   const canvas = document.createElement("canvas");
-  canvas.width = 520;
-  canvas.height = subtext ? 180 : 140;
+  canvas.width = compact ? 440 : 520;
+  canvas.height = compact ? (subtext ? 148 : 116) : subtext ? 180 : 140;
   const ctx = canvas.getContext("2d")!;
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -95,33 +125,46 @@ export function renderStampDataUrl(label: string, color: string, subtext?: strin
   ctx.fillStyle = color;
 
   // Crisp double-border office rubber stamp look
-  const pad = 12;
+  const pad = compact ? 10 : 12;
   const w = canvas.width - pad * 2;
   const h = canvas.height - pad * 2;
 
-  ctx.lineWidth = 7;
+  ctx.lineWidth = compact ? 6.5 : 7;
   ctx.beginPath();
-  ctx.roundRect(pad, pad, w, h, 18);
+  ctx.roundRect(pad, pad, w, h, compact ? 16 : 18);
   ctx.stroke();
 
   ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.roundRect(pad + 9, pad + 9, w - 18, h - 18, 11);
+  ctx.roundRect(pad + 8, pad + 8, w - 16, h - 16, compact ? 10 : 11);
   ctx.stroke();
 
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   const upper = label.toUpperCase();
-  const fontSize = upper.length > 16 ? 32 : upper.length > 12 ? 40 : upper.length > 9 ? 50 : 62;
+  const fontSize = compact
+    ? upper.length > 14
+      ? 32
+      : 42
+    : upper.length > 16
+    ? 32
+    : upper.length > 12
+    ? 40
+    : upper.length > 9
+    ? 50
+    : 62;
   ctx.font = `900 ${fontSize}px "Segoe UI", Arial, sans-serif`;
-  ctx.fillText(upper, canvas.width / 2, subtext ? canvas.height * 0.42 : canvas.height / 2 + 2);
+  ctx.fillText(upper, canvas.width / 2, subtext ? canvas.height * 0.41 : canvas.height / 2 + 2);
 
   if (subtext) {
-    ctx.font = '700 24px "Segoe UI", Arial, sans-serif';
+    ctx.font = `700 ${compact ? 22 : 24}px "Segoe UI", Arial, sans-serif`;
     ctx.fillText(subtext, canvas.width / 2, canvas.height * 0.74);
   }
 
-  return canvas.toDataURL("image/png");
+  const out = canvas.toDataURL("image/png");
+  if (stampDataUrlCache.size > 60) stampDataUrlCache.clear();
+  stampDataUrlCache.set(cacheKey, out);
+  return out;
 }
 
 export function createCheckBoxStampMeta(): StampPlacementMeta {
@@ -148,10 +191,10 @@ export function createXBoxStampMeta(): StampPlacementMeta {
 
 export function createInProgressStampMeta(): StampPlacementMeta {
   return {
-    dataUrl: renderStampDataUrl("IN PROGRESS", "#d97706", todayFormatted()),
+    dataUrl: renderStampDataUrl("IN PROGRESS", "#d97706", todayFormatted(), true),
     label: "IN PROGRESS",
-    aspectRatio: 520 / 180,
-    widthFraction: 0.24,
+    aspectRatio: 440 / 148,
+    widthFraction: 0.135,
     keepToolActive: false,
     category: "in-progress",
   };
@@ -179,6 +222,21 @@ export const StampModal: React.FC<StampModalProps> = ({ onClose, onApply }) => {
   const [customColor, setCustomColor] = useState("#dc2626");
   const [savedStamps, setSavedStamps] = useState<SavedCustomStamp[]>(() => loadCustomStamps());
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [stampScale, setStampScale] = useState<number>(() => loadStampScale());
+
+  useEffect(() => {
+    const onScale = (e: Event) => {
+      const next = (e as CustomEvent<number>).detail;
+      if (typeof next === "number") setStampScale(next);
+    };
+    window.addEventListener(STAMP_SCALE_EVENT, onScale);
+    return () => window.removeEventListener(STAMP_SCALE_EVENT, onScale);
+  }, []);
+
+  const handleScaleChange = (next: number) => {
+    const saved = saveStampScale(next);
+    setStampScale(saved);
+  };
 
   const today = todayFormatted();
   const presets: StampPreset[] = [
@@ -286,6 +344,67 @@ export const StampModal: React.FC<StampModalProps> = ({ onClose, onApply }) => {
           </button>
         </div>
 
+        {/* Persistent Set-and-Forget Stamp Size Scale */}
+        <div
+          style={{
+            padding: "9px 11px",
+            borderRadius: 10,
+            background: "var(--bg-subtle)",
+            border: "1px solid var(--border)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 7,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: "var(--text-primary)" }}>
+              Default Stamp Size (Saved Automatically)
+            </span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: "var(--accent)" }}>
+              {Math.round(stampScale * 100)}%
+            </span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <input
+              type="range"
+              min={MIN_STAMP_SCALE}
+              max={MAX_STAMP_SCALE}
+              step={0.05}
+              value={stampScale}
+              onChange={(e) => handleScaleChange(parseFloat(e.target.value))}
+              style={{ flex: 1, minWidth: 120, accentColor: "var(--accent)", cursor: "pointer" }}
+              aria-label="Default stamp scale size"
+            />
+            <div style={{ display: "flex", gap: 4 }}>
+              {STAMP_SIZE_PRESETS.map((p) => {
+                const active = Math.abs(stampScale - p.val) < 0.03;
+                return (
+                  <button
+                    key={p.label}
+                    type="button"
+                    className={`icon-btn ${active ? "active" : ""}`}
+                    style={{ height: 24, padding: "0 7px", fontSize: 11 }}
+                    onClick={() => handleScaleChange(p.val)}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+              {Math.abs(stampScale - DEFAULT_STAMP_SCALE) >= 0.03 && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ height: 24, padding: "0 7px", fontSize: 11 }}
+                  onClick={() => handleScaleChange(DEFAULT_STAMP_SCALE)}
+                  title="Reset to 100%"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
         {/* Checklist Square Marks */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
           <button
@@ -353,7 +472,11 @@ export const StampModal: React.FC<StampModalProps> = ({ onClose, onApply }) => {
             <button
               key={p.label}
               onClick={() =>
-                onApply(createRubberStampMeta(p.label, p.color, p.subtext, p.category || "stamp"))
+                onApply(
+                  p.category === "in-progress"
+                    ? createInProgressStampMeta()
+                    : createRubberStampMeta(p.label, p.color, p.subtext, p.category || "stamp")
+                )
               }
               style={{
                 border: `2px solid ${p.color}`,

@@ -303,7 +303,9 @@ mod tests {
     fn test_semver_comparison() {
         assert!(is_newer_version("0.4.0", "v0.5.0"));
         assert!(is_newer_version("0.5.0", "v0.5.1"));
+        assert!(is_newer_version("1.0.1", "v1.1.0"));
         assert!(!is_newer_version("0.5.0", "v0.5.0"));
         assert!(!is_newer_version("0.5.0", "v0.4.9"));
+        assert!(!is_newer_version("1.0.1", "dev-mod"));
     }
 }

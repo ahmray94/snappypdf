@@ -3,6 +3,7 @@ import {
   PDFDocument,
   PDFDropdown,
   PDFFont,
+  PDFName,
   PDFOptionList,
   PDFPage,
   PDFRadioGroup,
@@ -21,8 +22,10 @@ import {
   SheetData,
   WatermarkConfig,
 } from "../types/document";
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import { PptxPresentation } from "./pptxIO";
 import { canvasToImageBytes, dataUrlToBytes as decodeDataUrlBytes } from "./binaryUtils";
+import { sanitizeHtml } from "./htmlSanitize";
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace("#", "").trim();
@@ -506,6 +509,196 @@ async function drawPageNumberOnPage(
   });
 }
 
+export interface BuildPdfOptions {
+  /**
+   * When true (default), any page containing `redact` annotations is permanently
+   * rasterized to destroy underlying text, images, and form widgets, and document
+   * metadata (Info + XMP) is scrubbed. Set false for non-destructive session checkpoints.
+   */
+  permanentRedaction?: boolean;
+  /** Explicitly scrub document metadata (Title, Author, Subject, Keywords, XMP) even without redactions. */
+  sanitizeMetadata?: boolean;
+  /** DPI used when permanently burning in redactions (default: 250). */
+  redactionDpi?: number;
+  /** Already-unlocked pdf.js proxies by sourceId so password-protected PDFs save cleanly without stream corruption. */
+  unlockedProxies?: Map<string, PDFDocumentProxy>;
+  /** Optional custom page renderer (used in automated tests or headless environments). */
+  renderRedactedPageToPng?: (
+    pdfBytes: Uint8Array,
+    pageIndex: number,
+    dpi: number
+  ) => Promise<{ pngBytes: Uint8Array; widthPt: number; heightPt: number }>;
+}
+
+/**
+ * Strips document metadata (Info fields, XMP /Metadata stream, /PieceInfo)
+ * so author names, edit history, and hidden application metadata cannot leak.
+ */
+export function sanitizePdfMetadata(doc: PDFDocument): void {
+  try {
+    doc.setTitle("");
+    doc.setAuthor("");
+    doc.setSubject("");
+    doc.setKeywords([]);
+    doc.setCreator("");
+    doc.setProducer("");
+  } catch {
+    // Ignore if Info dictionary cannot be updated
+  }
+  try {
+    doc.catalog.delete(PDFName.of("Metadata"));
+    doc.catalog.delete(PDFName.of("PieceInfo"));
+    doc.catalog.delete(PDFName.of("SpiderInfo"));
+    for (const page of doc.getPages()) {
+      page.node.delete(PDFName.of("Metadata"));
+      page.node.delete(PDFName.of("PieceInfo"));
+    }
+  } catch {
+    // Ignore catalog cleanup edge cases
+  }
+}
+
+export async function sanitizePdfBytesMetadata(pdfBytes: Uint8Array): Promise<Uint8Array> {
+  const doc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+  sanitizePdfMetadata(doc);
+  return await doc.save();
+}
+
+function getRedactionBoxes(pageAnns?: Annotation[]): Array<{ x: number; y: number; w: number; h: number }> {
+  if (!pageAnns) return [];
+  const boxes: Array<{ x: number; y: number; w: number; h: number }> = [];
+  for (const ann of pageAnns) {
+    if (ann.kind === "redact") {
+      boxes.push({
+        x: Math.min(ann.x, ann.x + ann.width),
+        y: Math.min(ann.y, ann.y + ann.height),
+        w: Math.abs(ann.width),
+        h: Math.abs(ann.height),
+      });
+    }
+  }
+  return boxes;
+}
+
+function filterOcrLinesOutsideRedactions(
+  ocrLines: OcrLineResult[] | undefined,
+  redactBoxes: Array<{ x: number; y: number; w: number; h: number }>
+): OcrLineResult[] {
+  if (!ocrLines || ocrLines.length === 0) return [];
+  if (redactBoxes.length === 0) return ocrLines;
+  const pad = 0.002;
+  return ocrLines.filter((line) => {
+    const lx1 = line.x;
+    const ly1 = line.y;
+    const lx2 = line.x + line.width;
+    const ly2 = line.y + line.height;
+    for (const b of redactBoxes) {
+      const bx1 = b.x - pad;
+      const by1 = b.y - pad;
+      const bx2 = b.x + b.w + pad;
+      const by2 = b.y + b.h + pad;
+      const overlaps = lx1 < bx2 && lx2 > bx1 && ly1 < by2 && ly2 > by1;
+      if (overlaps) return false;
+    }
+    return true;
+  });
+}
+
+async function applyPermanentRedactionsToPdf(
+  intermediateBytes: Uint8Array,
+  pageSpecs: PageSpec[],
+  redactedPageIndices: Set<number>,
+  ocrLayersByPageId: Record<string, OcrLineResult[]>,
+  annsByPage: Map<string, Annotation[]>,
+  dpi: number,
+  customRenderer?: BuildPdfOptions["renderRedactedPageToPng"]
+): Promise<Uint8Array> {
+  const srcDoc = await PDFDocument.load(intermediateBytes, { ignoreEncryption: true });
+  const finalDoc = await PDFDocument.create();
+  const fontCache = new Map<string, PDFFont>();
+
+  let pdfjsProxy: Awaited<ReturnType<(typeof import("./pdfjsInit"))["pdfjsLib"]["getDocument"]>["promise"]> | null =
+    null;
+
+  try {
+    if (!customRenderer) {
+      const { pdfjsLib } = await import("./pdfjsInit");
+      pdfjsProxy = await pdfjsLib.getDocument({ data: intermediateBytes.slice() }).promise;
+    }
+
+    const renderScale = dpi / 72;
+
+    for (let i = 0; i < pageSpecs.length; i++) {
+      if (!redactedPageIndices.has(i)) {
+        const [copied] = await finalDoc.copyPages(srcDoc, [i]);
+        finalDoc.addPage(copied);
+        continue;
+      }
+
+      let pngBytes: Uint8Array;
+      let widthPt: number;
+      let heightPt: number;
+
+      if (customRenderer) {
+        const res = await customRenderer(intermediateBytes, i, dpi);
+        pngBytes = res.pngBytes;
+        widthPt = res.widthPt;
+        heightPt = res.heightPt;
+      } else {
+        const pdfPage = await pdfjsProxy!.getPage(i + 1);
+        const baseVp = pdfPage.getViewport({ scale: 1 });
+        const vp = pdfPage.getViewport({ scale: renderScale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(vp.width));
+        canvas.height = Math.max(1, Math.round(vp.height));
+        try {
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("Canvas 2D context unavailable for permanent redaction");
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await pdfPage.render({ canvasContext: ctx, viewport: vp }).promise;
+          pngBytes = await canvasToImageBytes(canvas, "image/png");
+          widthPt = baseVp.width;
+          heightPt = baseVp.height;
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      }
+
+      const embeddedPng = await finalDoc.embedPng(pngBytes);
+      const cleanPage = finalDoc.addPage([widthPt, heightPt]);
+      cleanPage.drawImage(embeddedPng, {
+        x: 0,
+        y: 0,
+        width: widthPt,
+        height: heightPt,
+      });
+
+      // Re-attach only OCR lines that do NOT overlap any redaction box
+      const spec = pageSpecs[i];
+      const safeOcr = filterOcrLinesOutsideRedactions(
+        ocrLayersByPageId[spec.id],
+        getRedactionBoxes(annsByPage.get(spec.id))
+      );
+      if (safeOcr.length > 0) {
+        await drawInvisibleOcrLayer(finalDoc, cleanPage, safeOcr, fontCache);
+      }
+    }
+  } finally {
+    if (pdfjsProxy) {
+      await pdfjsProxy.destroy().catch(() => {});
+    }
+  }
+
+  if (finalDoc.getPageCount() === 0) {
+    finalDoc.addPage([612, 792]);
+  }
+
+  sanitizePdfMetadata(finalDoc);
+  return await finalDoc.save();
+}
+
 export async function buildEditedPdfBytes(
   sources: Map<string, Uint8Array>,
   pageSpecs: PageSpec[],
@@ -514,7 +707,8 @@ export async function buildEditedPdfBytes(
   flattenForms = false,
   ocrLayersByPageId: Record<string, OcrLineResult[]> = {},
   watermark?: WatermarkConfig,
-  pageNumbers?: PageNumberConfig
+  pageNumbers?: PageNumberConfig,
+  options: BuildPdfOptions = {}
 ): Promise<Uint8Array> {
   const fontCache = new Map<string, PDFFont>();
   const mainBytes = sources.get("main");
@@ -526,16 +720,29 @@ export async function buildEditedPdfBytes(
     else annsByPage.set(ann.pageId, [ann]);
   }
 
+  const permanentRedaction = options.permanentRedaction !== false;
+  const redactedPageIndices = new Set<number>();
+  if (permanentRedaction) {
+    for (let i = 0; i < pageSpecs.length; i++) {
+      const pageAnns = annsByPage.get(pageSpecs[i].id);
+      if (pageAnns && pageAnns.some((a) => a.kind === "redact")) {
+        redactedPageIndices.add(i);
+      }
+    }
+  }
+  const hasPermanentRedactions = redactedPageIndices.size > 0;
+  const effectiveFlattenForms = flattenForms || hasPermanentRedactions;
+
   // Fast path: if all pages come from "main" in original order and we want to keep editable AcroForms intact
   const isUnmodifiedMainOrder =
     mainBytes !== undefined &&
-    !flattenForms &&
+    !effectiveFlattenForms &&
     pageSpecs.length > 0 &&
     pageSpecs.every((s, idx) => s.sourceId === "main" && s.sourcePageIndex === idx);
 
   if (isUnmodifiedMainOrder && mainBytes) {
     const doc = await PDFDocument.load(mainBytes, { ignoreEncryption: true });
-    if (doc.getPageCount() === pageSpecs.length) {
+    if (!doc.isEncrypted && doc.getPageCount() === pageSpecs.length) {
       applyFormValuesToPdfDoc(doc, formValues, false);
       const pdfPages = doc.getPages();
       for (let i = 0; i < pageSpecs.length; i++) {
@@ -560,16 +767,29 @@ export async function buildEditedPdfBytes(
           await drawAnnotationsOnPage(doc, page, pageAnns, fontCache);
         }
       }
+      if (options.sanitizeMetadata) {
+        sanitizePdfMetadata(doc);
+      }
       return await doc.save();
     }
   }
 
   const outDoc = await PDFDocument.create();
   const loadedSources = new Map<string, PDFDocument>();
+  const encryptedSourceIds = new Set<string>();
 
   for (const [id, bytes] of sources.entries()) {
     const loaded = await PDFDocument.load(bytes, { ignoreEncryption: true });
-    if (id === "main" && (Object.keys(formValues).length > 0 || flattenForms)) {
+    if (loaded.isEncrypted) {
+      if (!options.unlockedProxies?.get(id)) {
+        throw new Error(
+          "This PDF is encrypted and must be unlocked before saving edits so content streams are not corrupted."
+        );
+      }
+      encryptedSourceIds.add(id);
+      continue;
+    }
+    if (id === "main" && (Object.keys(formValues).length > 0 || effectiveFlattenForms)) {
       applyFormValuesToPdfDoc(loaded, formValues, true);
     }
     loadedSources.set(id, loaded);
@@ -580,6 +800,29 @@ export async function buildEditedPdfBytes(
     let page: PDFPage;
     if (spec.sourceId === "blank" || spec.sourcePageIndex < 0) {
       page = outDoc.addPage([spec.width || 612, spec.height || 792]);
+    } else if (encryptedSourceIds.has(spec.sourceId)) {
+      const proxy = options.unlockedProxies!.get(spec.sourceId)!;
+      const pdfPage = await proxy.getPage(spec.sourcePageIndex + 1);
+      const baseVp = pdfPage.getViewport({ scale: 1 });
+      const vp = pdfPage.getViewport({ scale: 200 / 72 });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(vp.width));
+      canvas.height = Math.max(1, Math.round(vp.height));
+      let pngBytes: Uint8Array;
+      try {
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Canvas 2D context unavailable while saving unlocked PDF");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await pdfPage.render({ canvasContext: ctx, viewport: vp }).promise;
+        pngBytes = await canvasToImageBytes(canvas, "image/png");
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      const embedded = await outDoc.embedPng(pngBytes);
+      page = outDoc.addPage([baseVp.width, baseVp.height]);
+      page.drawImage(embedded, { x: 0, y: 0, width: baseVp.width, height: baseVp.height });
     } else {
       const srcDoc = loadedSources.get(spec.sourceId);
       if (!srcDoc) continue;
@@ -592,9 +835,12 @@ export async function buildEditedPdfBytes(
       page.setRotation(degrees((existingAngle + spec.rotation) % 360));
     }
 
-    const ocrLines = ocrLayersByPageId[spec.id];
-    if (ocrLines && ocrLines.length > 0) {
-      await drawInvisibleOcrLayer(outDoc, page, ocrLines, fontCache);
+    // Defer OCR drawing on redacted pages until after destructive rasterization
+    if (!redactedPageIndices.has(i)) {
+      const ocrLines = ocrLayersByPageId[spec.id];
+      if (ocrLines && ocrLines.length > 0) {
+        await drawInvisibleOcrLayer(outDoc, page, ocrLines, fontCache);
+      }
     }
 
     if (watermark?.enabled) {
@@ -615,7 +861,24 @@ export async function buildEditedPdfBytes(
     outDoc.addPage([612, 792]);
   }
 
-  return await outDoc.save();
+  if (options.sanitizeMetadata && !hasPermanentRedactions) {
+    sanitizePdfMetadata(outDoc);
+  }
+
+  const intermediateBytes = await outDoc.save();
+  if (!hasPermanentRedactions) {
+    return intermediateBytes;
+  }
+
+  return await applyPermanentRedactionsToPdf(
+    intermediateBytes,
+    pageSpecs,
+    redactedPageIndices,
+    ocrLayersByPageId,
+    annsByPage,
+    options.redactionDpi ?? 250,
+    options.renderRedactedPageToPng
+  );
 }
 
 export interface ParsedPageRange {
@@ -833,7 +1096,7 @@ export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promis
   };
 
   const container = document.createElement("div");
-  container.innerHTML = html;
+  container.innerHTML = sanitizeHtml(html);
 
   const drawBlock = (
     text: string,

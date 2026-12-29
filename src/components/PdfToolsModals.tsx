@@ -112,7 +112,7 @@ export const ProtectPdfModal: React.FC<{
         </div>
 
         <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
-          Encrypts this PDF with 128-bit standard PDF security so a password is required to open it in Adobe Acrobat, Edge, Chrome, or SnappyPDF.
+          Encrypts this PDF with modern <strong>AES-256 (PDF 2.0)</strong> security so a password is required to open it in Adobe Acrobat, Edge, Chrome, macOS Preview, or SnappyPDF.
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>

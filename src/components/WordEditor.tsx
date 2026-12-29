@@ -37,7 +37,7 @@ import {
 } from "lucide-react";
 import { DocumentTab } from "../types/document";
 import { EditorHandle } from "../types/editor";
-import { docxBytesToHtml, htmlToDocxBytes } from "../utils/docxIO";
+import { docxBytesToHtml, htmlToDocxBytes, sanitizeDocumentHtml } from "../utils/docxIO";
 import { wordHtmlToPdfBytes } from "../utils/pdfExport";
 import { pickOpenFiles, pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
 
@@ -174,7 +174,7 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
           }
           if (!alive) return;
           if (editorRef.current) {
-            editorRef.current.innerHTML = html;
+            editorRef.current.innerHTML = sanitizeDocumentHtml(html);
             updateCountsNow();
           }
         } catch (err) {
@@ -371,6 +371,12 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
           }
         };
         reader.readAsDataURL(file);
+        return;
+      }
+      const htmlClip = e.clipboardData?.getData("text/html");
+      if (htmlClip) {
+        e.preventDefault();
+        exec("insertHTML", sanitizeDocumentHtml(htmlClip));
       }
     };
 

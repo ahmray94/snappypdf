@@ -1,4 +1,4 @@
-export const HELP_GUIDE_VERSION = "1.0.1";
+export const HELP_GUIDE_VERSION = "1.1.0";
 
 export type HelpCategoryId =
   | "merge"
@@ -345,8 +345,8 @@ export const HELP_CARDS: HelpFeatureCard[] = [
         detail: "Split by custom ranges (1-3, 4-10) or every N pages; add diagonal watermarks and 'Page X of Y' footers.",
       },
       {
-        label: "Compress & 128-Bit Password Lock",
-        detail: "Shrink huge scanned PDFs for email, or password-protect with print/copy/edit permissions.",
+        label: "Compress, AES-256 Lock & Permanent Redaction",
+        detail: "Shrink huge scanned PDFs for email, encrypt with modern AES-256 (PDF 2.0) security, permanently burn out redacted content, or scrub metadata.",
       },
       {
         label: "Handwritten & Digital Certificate Signatures",

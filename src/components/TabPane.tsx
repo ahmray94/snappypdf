@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback } from "react";
 import { DocumentTab, SheetData } from "../types/document";
 import { EditorHandle } from "../types/editor";
+import { ErrorBoundary } from "./ErrorBoundary";
 
 const PdfEditor = lazy(() =>
   import("./PdfEditor").then((m) => ({ default: m.PdfEditor }))
@@ -154,26 +155,28 @@ export const TabPane: React.FC<TabPaneProps> = React.memo(
       <div style={paneStyle} onMouseDown={handleMouseDown}>
         {headerNode}
         <div style={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0 }}>
-          <Suspense fallback={EditorLoadingFallback}>
-            {tab.kind === "pdf" && (
-              <PdfEditor
-                ref={handleRef}
-                dropMergeAuto={dropMergeAuto}
-                onToggleDropMergeAuto={onToggleDropMergeAuto}
-                onOpenCompare={onOpenCompare}
-                onOpenAutoFill={onOpenAutoFill}
-                onOpenNewWordTab={onOpenNewWordTab}
-                onOpenNewExcelTab={onOpenNewExcelTab}
-                {...commonProps}
-              />
-            )}
-            {tab.kind === "tiff" && <TiffFaxEditor ref={handleRef} {...commonProps} />}
-            {tab.kind === "image" && <ImageEditor ref={handleRef} {...commonProps} />}
-            {tab.kind === "docx" && <WordEditor ref={handleRef} {...commonProps} />}
-            {tab.kind === "xlsx" && <ExcelEditor ref={handleRef} {...commonProps} />}
-            {tab.kind === "text" && <TextEditor ref={handleRef} {...commonProps} />}
-            {tab.kind === "pptx" && <PowerPointViewer ref={handleRef} {...commonProps} />}
-          </Suspense>
+          <ErrorBoundary scopeLabel={tab.title} resetKey={`${tab.id}:${tab.kind}`}>
+            <Suspense fallback={EditorLoadingFallback}>
+              {tab.kind === "pdf" && (
+                <PdfEditor
+                  ref={handleRef}
+                  dropMergeAuto={dropMergeAuto}
+                  onToggleDropMergeAuto={onToggleDropMergeAuto}
+                  onOpenCompare={onOpenCompare}
+                  onOpenAutoFill={onOpenAutoFill}
+                  onOpenNewWordTab={onOpenNewWordTab}
+                  onOpenNewExcelTab={onOpenNewExcelTab}
+                  {...commonProps}
+                />
+              )}
+              {tab.kind === "tiff" && <TiffFaxEditor ref={handleRef} {...commonProps} />}
+              {tab.kind === "image" && <ImageEditor ref={handleRef} {...commonProps} />}
+              {tab.kind === "docx" && <WordEditor ref={handleRef} {...commonProps} />}
+              {tab.kind === "xlsx" && <ExcelEditor ref={handleRef} {...commonProps} />}
+              {tab.kind === "text" && <TextEditor ref={handleRef} {...commonProps} />}
+              {tab.kind === "pptx" && <PowerPointViewer ref={handleRef} {...commonProps} />}
+            </Suspense>
+          </ErrorBoundary>
         </div>
       </div>
     );

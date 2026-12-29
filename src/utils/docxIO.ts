@@ -17,32 +17,10 @@ import {
   TextRun,
   WidthType,
 } from "docx";
+import { sanitizeHtml } from "./htmlSanitize";
 
 export function sanitizeDocumentHtml(rawHtml: string): string {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(rawHtml || "<p></p>", "text/html");
-  const blockedTags = ["script", "iframe", "object", "embed", "style", "link", "meta", "form", "base"];
-  blockedTags.forEach((tag) => {
-    doc.body.querySelectorAll(tag).forEach((el) => el.remove());
-  });
-  doc.body.querySelectorAll("*").forEach((el) => {
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      const val = attr.value.trim().toLowerCase();
-      if (name.startsWith("on")) {
-        el.removeAttribute(attr.name);
-      } else if (name === "href") {
-        if (!/^(https?:\/\/|mailto:|#)/i.test(val)) {
-          el.removeAttribute(attr.name);
-        }
-      } else if (name === "src") {
-        if (!/^data:image\/(png|jpeg|jpg|gif|bmp|webp);base64,/i.test(val)) {
-          el.removeAttribute(attr.name);
-        }
-      }
-    }
-  });
-  return doc.body.innerHTML || "<p></p>";
+  return sanitizeHtml(rawHtml);
 }
 
 export async function docxBytesToHtml(bytes: Uint8Array): Promise<string> {
@@ -50,7 +28,12 @@ export async function docxBytesToHtml(bytes: Uint8Array): Promise<string> {
     bytes.byteOffset,
     bytes.byteOffset + bytes.byteLength
   ) as ArrayBuffer;
-  const result = await mammoth.convertToHtml({ arrayBuffer });
+  const nodeBufferCtor = (globalThis as unknown as { Buffer?: { from: (b: Uint8Array) => unknown } })
+    .Buffer;
+  const input = nodeBufferCtor
+    ? ({ arrayBuffer, buffer: nodeBufferCtor.from(bytes) } as unknown as { arrayBuffer: ArrayBuffer })
+    : { arrayBuffer };
+  const result = await mammoth.convertToHtml(input);
   return sanitizeDocumentHtml(result.value || "<p></p>");
 }
 
@@ -277,7 +260,7 @@ function extractParagraphChildren(
 
 export async function htmlToDocxBytes(html: string): Promise<Uint8Array> {
   const container = document.createElement("div");
-  container.innerHTML = html;
+  container.innerHTML = sanitizeDocumentHtml(html);
 
   const docChildren: Array<Paragraph | Table> = [];
 

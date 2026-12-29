@@ -1,4 +1,7 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::ipc::{InvokeBody, Request, Response};
 
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
@@ -6,9 +9,79 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "csv", "pptx", "txt", "md", "markdown", "rtf", "json", "log",
 ];
 
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 #[tauri::command]
 pub fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Crash-safe atomic file write:
+/// 1. Writes complete payload to a unique temp file in the target's parent directory.
+/// 2. Calls `sync_all()` to flush data to disk before replacing the destination.
+/// 3. Atomically replaces the target via Win32 `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`
+///    on Windows (or `fs::rename` on Unix), cleaning up the temp file on any error so existing user
+///    files are never truncated or half-written.
+pub fn write_file_atomically(target: &Path, data: &[u8]) -> Result<(), String> {
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+
+    let pid = std::process::id();
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".snappypdf_tmp_{}_{}.tmp", pid, seq);
+    let tmp_path: PathBuf = parent.join(tmp_name);
+
+    let write_result = (|| -> Result<(), String> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|e| format!("Failed to create temp file '{}': {}", tmp_path.display(), e))?;
+        file.write_all(data)
+            .map_err(|e| format!("Failed to write temp file '{}': {}", tmp_path.display(), e))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed to flush temp file '{}': {}", tmp_path.display(), e))?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    if let Err(err) = replace_file_atomically(&tmp_path, target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
+}
+
+#[cfg(windows)]
+fn replace_file_atomically(src: &Path, dst: &Path) -> Result<(), String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let src_h = HSTRING::from(src.as_os_str());
+    let dst_h = HSTRING::from(dst.as_os_str());
+    unsafe {
+        MoveFileExW(
+            PCWSTR(src_h.as_ptr()),
+            PCWSTR(dst_h.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+        .map_err(|e| format!("Failed to atomically replace '{}': {}", dst.display(), e))
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file_atomically(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::rename(src, dst)
+        .map_err(|e| format!("Failed to atomically replace '{}': {}", dst.display(), e))
 }
 
 #[tauri::command]
@@ -33,10 +106,7 @@ pub fn write_file_bytes(request: Request<'_>) -> Result<(), String> {
     let path = percent_decode(encoded_path);
 
     match request.body() {
-        InvokeBody::Raw(bytes) => {
-            fs::write(&path, bytes).map_err(|e| format!("Failed to write '{}': {}", path, e))?;
-            Ok(())
-        }
+        InvokeBody::Raw(bytes) => write_file_atomically(Path::new(&path), bytes),
         InvokeBody::Json(_) => Err("Expected raw binary payload".to_string()),
     }
 }
@@ -92,5 +162,57 @@ fn hex_val(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_percent_decode_paths() {
+        assert_eq!(
+            percent_decode("C%3A%5CUsers%5Ctest%20file%20%231.pdf"),
+            "C:\\Users\\test file #1.pdf"
+        );
+        assert_eq!(percent_decode("caf%C3%A9.pdf"), "café.pdf");
+    }
+
+    #[test]
+    fn test_write_file_atomically_create_overwrite_and_cleanup() {
+        let dir = std::env::temp_dir().join(format!(
+            "snappypdf_atomic_test_{}_{}",
+            std::process::id(),
+            ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("invoice_café_#1.pdf");
+
+        // 1. Create new file
+        write_file_atomically(&target, b"%PDF-1.7 initial payload").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"%PDF-1.7 initial payload");
+
+        // 2. Atomically overwrite existing file
+        let updated = vec![0xABu8; 65536];
+        write_file_atomically(&target, &updated).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), updated);
+
+        // 3. Ensure zero temp files remain
+        let remaining: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(remaining, vec!["invoice_café_#1.pdf".to_string()]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_write_file_atomically_fails_on_missing_parent_without_panic() {
+        let missing = std::env::temp_dir()
+            .join("snappypdf_nonexistent_dir_999999")
+            .join("doc.pdf");
+        assert!(write_file_atomically(&missing, b"hello").is_err());
     }
 }

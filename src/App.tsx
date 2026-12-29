@@ -1612,18 +1612,18 @@ export default function App() {
               </div>
             );
           })}
-          <button
-            className="mini-icon-btn"
-            style={{ width: 28, height: 28, flexShrink: 0 }}
-            onClick={() => {
-              setActiveTabId(null);
-              setSplitActive(false);
-            }}
-            title="New Tab / Home"
-          >
-            <Plus size={15} />
-          </button>
         </div>
+        <button
+          className="mini-icon-btn"
+          style={{ width: 28, height: 28, flexShrink: 0 }}
+          onClick={() => {
+            setActiveTabId(null);
+            setSplitActive(false);
+          }}
+          title="New Tab / Home"
+        >
+          <Plus size={15} />
+        </button>
 
         <div className="topbar-actions">
           <button className="icon-btn" onClick={handleBrowseOpen} title="Open File (Ctrl+O)">

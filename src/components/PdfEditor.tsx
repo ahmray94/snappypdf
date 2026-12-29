@@ -9,6 +9,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { pdfjsLib } from "../utils/pdfjsInit";
 import {
   BookOpen,
@@ -884,6 +885,21 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [reviewFilter, setReviewFilter] = useState<"all" | ReviewItemStatus>("all");
     const [outlineNodes, setOutlineNodes] = useState<PdfOutlineNode[]>([]);
     const [showToolsMenu, setShowToolsMenu] = useState(false);
+    const toolsBtnRef = useRef<HTMLButtonElement>(null);
+    const [toolsMenuPos, setToolsMenuPos] = useState<{ top: number; left: number } | null>(null);
+
+    const toggleToolsMenu = () => {
+      setShowToolsMenu((open) => {
+        if (!open && toolsBtnRef.current) {
+          const rect = toolsBtnRef.current.getBoundingClientRect();
+          const menuWidth = 264;
+          const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8));
+          const top = Math.min(rect.bottom + 4, window.innerHeight - 120);
+          setToolsMenuPos({ top, left });
+        }
+        return !open;
+      });
+    };
     const [showSignatureModal, setShowSignatureModal] = useState(false);
     const [showStampModal, setShowStampModal] = useState(false);
     const [showPrintStudio, setShowPrintStudio] = useState(false);
@@ -1317,7 +1333,8 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           flattenFormsOnSave,
           ocrLayersByPage,
           watermark,
-          pageNumbers
+          pageNumbers,
+          { unlockedProxies: proxiesRef.current }
         );
         const base = tab.title.replace(/\.pdf$/i, "");
         onOpenNewPdfTab(`${base}_searchable.pdf`, bytes);
@@ -1346,7 +1363,8 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           true,
           ocrLayersByPage,
           watermark,
-          pageNumbers
+          pageNumbers,
+          { unlockedProxies: proxiesRef.current }
         );
         const tempProxy = await pdfjsLib.getDocument({ data: editedBytes.slice() }).promise;
         let compressedBytes: Uint8Array;
@@ -1413,7 +1431,8 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           flattenFormsOnSave,
           ocrLayersByPage,
           watermark,
-          pageNumbers
+          pageNumbers,
+          { unlockedProxies: proxiesRef.current }
         );
         const encryptedBytes = await encryptPdfBytes(editedBytes, opts);
         await writeFileBytes(targetPath, encryptedBytes);
@@ -1424,6 +1443,30 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         onNotify(`Encryption failed: ${String(err)}`);
       } finally {
         setProtectBusy(false);
+      }
+    };
+
+    const handleSanitizeMetadata = async () => {
+      try {
+        const base = tab.title.replace(/\.pdf$/i, "");
+        const targetPath = await pickSaveFile(`${base}_sanitized.pdf`, ["pdf"], "Sanitized PDF");
+        if (!targetPath) return;
+        const cleanBytes = await buildEditedPdfBytes(
+          sources,
+          pages,
+          annotations,
+          formValues,
+          flattenFormsOnSave,
+          ocrLayersByPage,
+          watermark,
+          pageNumbers,
+          { sanitizeMetadata: true, unlockedProxies: proxiesRef.current }
+        );
+        await writeFileBytes(targetPath, cleanBytes);
+        const savedName = targetPath.split(/[/\\]/).pop() || `${base}_sanitized.pdf`;
+        onNotify(`Saved sanitized PDF (metadata & XMP scrubbed): ${savedName}`);
+      } catch (err) {
+        onNotify(`Sanitize failed: ${String(err)}`);
       }
     };
 
@@ -1449,7 +1492,8 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           true,
           ocrLayersByPage,
           watermark,
-          pageNumbers
+          pageNumbers,
+          { unlockedProxies: proxiesRef.current }
         );
         const { signPdfWithPfx } = await import("../utils/pdfDigitalSign");
         const { signedBytes, signer } = await signPdfWithPfx(editedBytes, pfxBytes, password, opts);
@@ -1493,7 +1537,8 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             true,
             ocrLayersByPage,
             watermark,
-            pageNumbers
+            pageNumbers,
+            { unlockedProxies: proxiesRef.current }
           );
           const fileName = `${base}_part${i + 1}_${r.label}.pdf`;
           if (saveToFolder && outDir) {
@@ -1623,7 +1668,8 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           true,
           ocrLayersByPage,
           watermark,
-          pageNumbers
+          pageNumbers,
+          { unlockedProxies: proxiesRef.current }
         );
         const tempProxy = await pdfjsLib.getDocument({ data: editedBytes.slice() }).promise;
         try {
@@ -1913,7 +1959,10 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         annotations,
         formValues,
         true,
-        ocrLayersByPage
+        ocrLayersByPage,
+        undefined,
+        undefined,
+        { unlockedProxies: proxiesRef.current }
       );
       const base = tab.title.replace(/\.pdf$/i, "");
       const suffix = targets.length === 1 ? `page_${pages.findIndex((p) => p.id === targets[0].id) + 1}` : `${targets.length}_pages`;
@@ -2095,6 +2144,9 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const saveDocument = useCallback(
       async (saveAs = false) => {
         try {
+          const redactedPageIds = new Set(
+            annotations.filter((a) => a.kind === "redact").map((a) => a.pageId)
+          );
           const bytes = await buildEditedPdfBytes(
             sources,
             pages,
@@ -2103,7 +2155,8 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             flattenFormsOnSave,
             ocrLayersByPage,
             watermark,
-            pageNumbers
+            pageNumbers,
+            { unlockedProxies: proxiesRef.current }
           );
           let targetPath = saveAs ? null : tab.path;
           if (!targetPath) {
@@ -2114,7 +2167,15 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           await writeFileBytes(targetPath, bytes);
           const newTitle = targetPath.split(/[/\\]/).pop() || tab.title;
           onUpdateTabMeta({ path: targetPath, title: newTitle, bytes, dirty: false });
-          onNotify(`Saved ${newTitle}`);
+          if (redactedPageIds.size > 0) {
+            onNotify(
+              `Saved ${newTitle} — permanently redacted ${redactedPageIds.size} page${
+                redactedPageIds.size === 1 ? "" : "s"
+              } & scrubbed metadata`
+            );
+          } else {
+            onNotify(`Saved ${newTitle}`);
+          }
         } catch (err) {
           onNotify(`Save failed: ${String(err)}`);
         }
@@ -2146,7 +2207,8 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           flattenFormsOnSave,
           ocrLayersByPage,
           watermark,
-          pageNumbers
+          pageNumbers,
+          { permanentRedaction: false }
         );
         return { bytes };
       } catch {
@@ -2477,14 +2539,32 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             </button>
             <div style={{ position: "relative" }}>
               <button
+                ref={toolsBtnRef}
                 className={`icon-btn ${showToolsMenu ? "active" : ""}`}
-                onClick={() => setShowToolsMenu((m) => !m)}
+                onClick={toggleToolsMenu}
                 title="Split, Watermark, Page Numbers, Compress, Password Protect & OCR All"
               >
                 <MoreHorizontal size={15} /> Tools
               </button>
-              {showToolsMenu && (
-                <div className="tools-dropdown" onMouseLeave={() => setShowToolsMenu(false)}>
+              {showToolsMenu &&
+                toolsMenuPos &&
+                createPortal(
+                  <>
+                    <div
+                      style={{ position: "fixed", inset: 0, zIndex: 1190 }}
+                      onMouseDown={() => setShowToolsMenu(false)}
+                    />
+                    <div
+                      className="tools-dropdown"
+                      style={{
+                        position: "fixed",
+                        top: toolsMenuPos.top,
+                        left: toolsMenuPos.left,
+                        zIndex: 1200,
+                        maxHeight: `calc(100vh - ${toolsMenuPos.top + 12}px)`,
+                        overflowY: "auto",
+                      }}
+                    >
                   {onOpenNewWordTab && (
                     <button
                       className="tools-dropdown-item"
@@ -2575,7 +2655,17 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                       setShowProtectModal(true);
                     }}
                   >
-                    <Lock size={14} /> Password Protect PDF...
+                    <Lock size={14} /> Password Protect PDF (AES-256)...
+                  </button>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      handleSanitizeMetadata();
+                    }}
+                    title="Scrub Author, Title, Subject, Keywords, XMP metadata & apply any permanent redactions"
+                  >
+                    <ShieldCheck size={14} /> Sanitize &amp; Scrub Metadata...
                   </button>
                   <button
                     className="tools-dropdown-item"
@@ -2614,8 +2704,10 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                       <ScanText size={14} /> OCR All Pages ({pages.length})
                     </button>
                   )}
-                </div>
-              )}
+                    </div>
+                  </>,
+                  document.body
+                )}
             </div>
             {sigVerify && (
               <>

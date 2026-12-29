@@ -3,7 +3,7 @@ name: Build & Release Windows Installers
 on:
   push:
     tags:
-      - "*"
+      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -32,6 +32,12 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm install
+
+      - name: Typecheck, build frontend, and run automated tests
+        run: |
+          npm run build
+          npm test
+          cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri Windows installers & portable executable
         run: npm run tauri build

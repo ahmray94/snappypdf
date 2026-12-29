@@ -28,6 +28,7 @@ import {
 import { DocumentTab } from "../types/document";
 import { EditorHandle } from "../types/editor";
 import { decodeTextBytes, encodeTextBytes, markdownToHtml } from "../utils/textIO";
+import { sanitizeHtml } from "../utils/htmlSanitize";
 import { plainTextToPdfBytes, wordHtmlToPdfBytes } from "../utils/pdfExport";
 import { getExtension, pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
 
@@ -104,7 +105,7 @@ export const TextEditor = forwardRef<EditorHandle, TextEditorProps>(
 
     const renderedMarkdown = useMemo(() => {
       if (viewMode === "edit") return "";
-      return markdownToHtml(debouncedContent);
+      return sanitizeHtml(markdownToHtml(debouncedContent), { allowCheckboxes: true });
     }, [debouncedContent, viewMode]);
 
     // Track matches

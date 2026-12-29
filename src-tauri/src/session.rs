@@ -1,13 +1,12 @@
+use crate::fs_io::write_file_atomically;
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::Manager;
 
 static SESSION_ROOT_CACHE: OnceLock<PathBuf> = OnceLock::new();
-static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn session_root_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if let Some(cached) = SESSION_ROOT_CACHE.get() {
@@ -37,25 +36,12 @@ pub fn sanitize_blob_id(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn write_file_safely(target: &Path, data: &[u8]) -> Result<(), String> {
-    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = target.with_extension(format!("tmp.{}.{}", std::process::id(), seq));
-    fs::write(&tmp, data).map_err(|e| format!("Failed to write temp file: {}", e))?;
-    if fs::rename(&tmp, target).is_ok() {
-        return Ok(());
-    }
-    // On Windows fs::rename fails when destination exists; write directly only after tmp succeeded
-    let direct_res = fs::write(target, data);
-    let _ = fs::remove_file(&tmp);
-    direct_res.map_err(|e| format!("Failed to commit file '{}': {}", target.display(), e))
-}
-
 #[tauri::command]
 pub async fn save_session_manifest(app: tauri::AppHandle, json: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let dir = session_root_dir(&app)?;
         let target = dir.join("manifest.json");
-        write_file_safely(&target, json.as_bytes())
+        write_file_atomically(&target, json.as_bytes())
     })
     .await
     .map_err(|e| format!("Session manifest save task failed: {}", e))?
@@ -91,7 +77,7 @@ pub fn save_session_blob(app: tauri::AppHandle, request: Request<'_>) -> Result<
     let target = dir.join("blobs").join(format!("{}.bin", safe_id));
 
     match request.body() {
-        InvokeBody::Raw(bytes) => write_file_safely(&target, bytes),
+        InvokeBody::Raw(bytes) => write_file_atomically(&target, bytes),
         InvokeBody::Json(_) => Err("Expected raw binary payload".to_string()),
     }
 }
@@ -135,4 +121,18 @@ pub async fn prune_session_blobs(app: tauri::AppHandle, keep_ids: Vec<String>) -
     })
     .await
     .map_err(|e| format!("Session prune task failed: {}", e))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sanitize_blob_id() {
+        assert_eq!(sanitize_blob_id("tab_123-abc").unwrap(), "tab_123-abc");
+        assert!(sanitize_blob_id("").is_err());
+        assert!(sanitize_blob_id("../evil").is_err());
+        assert!(sanitize_blob_id("a/b").is_err());
+        assert!(sanitize_blob_id(&"x".repeat(81)).is_err());
+    }
 }

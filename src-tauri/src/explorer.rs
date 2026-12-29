@@ -24,10 +24,13 @@ pub fn explorer_queue_root() -> PathBuf {
     }
 }
 
-pub fn parse_cli_explorer_action() -> Option<ExplorerActionPayload> {
+fn parse_explorer_args<I>(args: I) -> Option<ExplorerActionPayload>
+where
+    I: IntoIterator<Item = String>,
+{
     let mut action: Option<&'static str> = None;
     let mut files: Vec<String> = Vec::new();
-    for arg in std::env::args().skip(1) {
+    for arg in args {
         match arg.as_str() {
             "--combine" => action = Some("combine"),
             "--combine-print" => action = Some("combine-print"),
@@ -48,6 +51,10 @@ pub fn parse_cli_explorer_action() -> Option<ExplorerActionPayload> {
         }),
         _ => None,
     }
+}
+
+pub fn parse_cli_explorer_action() -> Option<ExplorerActionPayload> {
+    parse_explorer_args(std::env::args().skip(1))
 }
 
 pub fn set_startup_action(payload: ExplorerActionPayload) {
@@ -229,14 +236,10 @@ pub fn aggregate_explorer_invocation(
 
     if is_gui_instance_alive(&root) {
         let handoff_stamp = now_epoch_millis();
-        let tmp = handoff_dir.join(format!("handoff_{}_{}.tmp", pid, handoff_stamp));
         let final_path = handoff_dir.join(format!("handoff_{}_{}.json", pid, handoff_stamp));
         if let Ok(json) = serde_json::to_string(&combined) {
-            if fs::write(&tmp, json).is_ok() {
-                if fs::rename(&tmp, &final_path).is_ok() {
-                    return None;
-                }
-                let _ = fs::remove_file(&tmp);
+            if crate::fs_io::write_file_atomically(&final_path, json.as_bytes()).is_ok() {
+                return None;
             }
         }
     }
@@ -244,8 +247,47 @@ pub fn aggregate_explorer_invocation(
     Some(combined)
 }
 
-/// Spawns a lightweight background watcher that holds the zero-write GUI liveness lock
-/// and forwards any Explorer right-click handoffs into the existing window.
+fn drain_handoff_dir(handoff_dir: &Path, handle: &tauri::AppHandle) {
+    if let Ok(entries) = fs::read_dir(handoff_dir) {
+        let mut files: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+            .collect();
+        if !files.is_empty() {
+            files.sort();
+            for p in files {
+                if let Ok(text) = fs::read_to_string(&p) {
+                    if let Ok(payload) = serde_json::from_str::<ExplorerActionPayload>(&text) {
+                        let _ = handle.emit("snappypdf-explorer-action", payload);
+                        if let Some(win) = handle.get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.set_focus();
+                        }
+                    }
+                }
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+struct FindChangeHandle(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for FindChangeHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = windows::Win32::Storage::FileSystem::FindCloseChangeNotification(self.0);
+            }
+        }
+    }
+}
+
+/// Spawns an event-driven background watcher that holds the zero-write GUI liveness lock
+/// and forwards any Explorer right-click handoffs into the existing window with 0 idle wakeups/sec.
 pub fn spawn_handoff_watcher(handle: tauri::AppHandle) {
     std::thread::spawn(move || {
         let root = explorer_queue_root();
@@ -256,54 +298,165 @@ pub fn spawn_handoff_watcher(handle: tauri::AppHandle) {
         // Remove legacy heartbeat file from older versions if present
         let _ = fs::remove_file(root.join("gui_heartbeat.txt"));
 
-        loop {
-            if let Ok(entries) = fs::read_dir(&handoff_dir) {
-                let mut files: Vec<PathBuf> = entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
-                    .collect();
-                if !files.is_empty() {
-                    files.sort();
-                    for p in files {
-                        if let Ok(text) = fs::read_to_string(&p) {
-                            if let Ok(payload) =
-                                serde_json::from_str::<ExplorerActionPayload>(&text)
-                            {
-                                let _ = handle.emit("snappypdf-explorer-action", payload);
-                                if let Some(win) = handle.get_webview_window("main") {
-                                    let _ = win.unminimize();
-                                    let _ = win.set_focus();
-                                }
-                            }
+        // Drain any pending handoff queued right before the watcher started
+        drain_handoff_dir(&handoff_dir, &handle);
+
+        #[cfg(windows)]
+        {
+            use windows::core::{HSTRING, PCWSTR};
+            use windows::Win32::Foundation::WAIT_OBJECT_0;
+            use windows::Win32::Storage::FileSystem::{
+                FindFirstChangeNotificationW, FindNextChangeNotification,
+                FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+            };
+            use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+
+            let dir_h = HSTRING::from(handoff_dir.as_os_str());
+            let notify_res = unsafe {
+                FindFirstChangeNotificationW(
+                    PCWSTR(dir_h.as_ptr()),
+                    false,
+                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE,
+                )
+            };
+
+            if let Ok(raw_handle) = notify_res {
+                let guard = FindChangeHandle(raw_handle);
+                // Re-drain once after registering the watcher so no event slipped between startup and registration
+                drain_handoff_dir(&handoff_dir, &handle);
+
+                loop {
+                    let wait = unsafe { WaitForSingleObject(guard.0, INFINITE) };
+                    if wait == WAIT_OBJECT_0 {
+                        // Brief coalesce window so atomic rename completes before reading
+                        std::thread::sleep(Duration::from_millis(25));
+                        drain_handoff_dir(&handoff_dir, &handle);
+                        if unsafe { FindNextChangeNotification(guard.0) }.is_err() {
+                            break;
                         }
-                        let _ = fs::remove_file(&p);
+                    } else {
+                        break;
                     }
                 }
             }
-            std::thread::sleep(Duration::from_millis(600));
+        }
+
+        // Graceful fallback if OS directory watch is unavailable (non-Windows or exotic FS)
+        loop {
+            drain_handoff_dir(&handoff_dir, &handle);
+            std::thread::sleep(Duration::from_millis(1000));
         }
     });
 }
 
 #[cfg(windows)]
-fn run_reg_hidden(args: &[&str]) -> Result<bool, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let output = std::process::Command::new("reg.exe")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Failed to invoke Windows Registry utility: {}", e))?;
-    Ok(output.status.success())
+struct RegKeyGuard(windows::Win32::System::Registry::HKEY);
+
+#[cfg(windows)]
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = windows::Win32::System::Registry::RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+pub fn utf16_null_terminated_bytes(s: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity((s.len() + 1) * 2);
+    for unit in s.encode_utf16().chain(std::iter::once(0u16)) {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
 }
 
 #[cfg(windows)]
-fn ensure_reg_add(args: &[&str]) -> Result<(), String> {
-    if !run_reg_hidden(args)? {
-        return Err("Windows Registry update failed for Explorer context menu.".to_string());
+fn reg_key_exists_hkcu(subkey: &str) -> bool {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Registry::{
+        RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+
+    let subkey_h = HSTRING::from(subkey);
+    let mut hkey = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_h.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if status.is_ok() {
+        let _guard = RegKeyGuard(hkey);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn reg_set_sz_hkcu(subkey: &str, value_name: Option<&str>, data: &str) -> Result<(), String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Registry::{
+        RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    let subkey_h = HSTRING::from(subkey);
+    let mut hkey = HKEY::default();
+    let create_status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_h.as_ptr()),
+            Some(0),
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        )
+    };
+    if create_status.is_err() {
+        return Err(format!(
+            "Failed to open/create Registry key 'HKCU\\{}': {:?}",
+            subkey, create_status
+        ));
+    }
+    let guard = RegKeyGuard(hkey);
+
+    let name_h = value_name.map(HSTRING::from);
+    let name_pcwstr = match &name_h {
+        Some(h) => PCWSTR(h.as_ptr()),
+        None => PCWSTR::null(),
+    };
+    let data_bytes = utf16_null_terminated_bytes(data);
+    let set_status = unsafe {
+        RegSetValueExW(guard.0, name_pcwstr, Some(0), REG_SZ, Some(&data_bytes))
+    };
+    if set_status.is_err() {
+        return Err(format!(
+            "Failed to write Registry value '{}' under 'HKCU\\{}': {:?}",
+            value_name.unwrap_or("(Default)"),
+            subkey,
+            set_status
+        ));
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn reg_delete_tree_hkcu(subkey: &str) {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Registry::{RegDeleteTreeW, HKEY_CURRENT_USER};
+
+    let subkey_h = HSTRING::from(subkey);
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(subkey_h.as_ptr()));
+    }
 }
 
 #[tauri::command]
@@ -315,7 +468,7 @@ pub async fn get_explorer_menu_installed() -> bool {
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(|| {
-            run_reg_hidden(&["query", r"HKCU\Software\Classes\*\shell\SnappyPDF"]).unwrap_or(false)
+            reg_key_exists_hkcu(r"Software\Classes\*\shell\SnappyPDF")
         })
         .await
         .unwrap_or(false)
@@ -332,9 +485,9 @@ pub async fn set_explorer_menu_installed(enabled: bool) -> Result<bool, String> 
     #[cfg(windows)]
     {
         tauri::async_runtime::spawn_blocking(move || {
-            let base_key = r"HKCU\Software\Classes\*\shell\SnappyPDF";
+            let base_key = r"Software\Classes\*\shell\SnappyPDF";
             if !enabled {
-                let _ = run_reg_hidden(&["delete", base_key, "/f"]);
+                reg_delete_tree_hkcu(base_key);
                 return Ok(false);
             }
 
@@ -344,11 +497,11 @@ pub async fn set_explorer_menu_installed(enabled: bool) -> Result<bool, String> 
             let icon_val = format!("{},0", exe_str);
             let applies_to = ".pdf OR .tif OR .tiff OR .png OR .jpg OR .jpeg OR .webp OR .bmp OR .gif OR .docx OR .xlsx OR .xls OR .csv OR .pptx OR .txt OR .md OR .rtf";
 
-            ensure_reg_add(&["add", base_key, "/v", "MUIVerb", "/t", "REG_SZ", "/d", "SnappyPDF", "/f"])?;
-            ensure_reg_add(&["add", base_key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f"])?;
-            ensure_reg_add(&["add", base_key, "/v", "SubCommands", "/t", "REG_SZ", "/d", "", "/f"])?;
-            ensure_reg_add(&["add", base_key, "/v", "MultiSelectModel", "/t", "REG_SZ", "/d", "Player", "/f"])?;
-            ensure_reg_add(&["add", base_key, "/v", "AppliesTo", "/t", "REG_SZ", "/d", applies_to, "/f"])?;
+            reg_set_sz_hkcu(base_key, Some("MUIVerb"), "SnappyPDF")?;
+            reg_set_sz_hkcu(base_key, Some("Icon"), &icon_val)?;
+            reg_set_sz_hkcu(base_key, Some("SubCommands"), "")?;
+            reg_set_sz_hkcu(base_key, Some("MultiSelectModel"), "Player")?;
+            reg_set_sz_hkcu(base_key, Some("AppliesTo"), applies_to)?;
 
             let sub_cmds: [(&str, &str, &str); 4] = [
                 ("01_combine", "Combine into One PDF", "--combine"),
@@ -361,15 +514,44 @@ pub async fn set_explorer_menu_installed(enabled: bool) -> Result<bool, String> 
                 let key = format!(r"{}\shell\{}", base_key, sub);
                 let cmd_key = format!(r"{}\command", key);
                 let cmd_val = format!("\"{}\" {} \"%1\"", exe_str, flag);
-                ensure_reg_add(&["add", &key, "/v", "MUIVerb", "/t", "REG_SZ", "/d", label, "/f"])?;
-                ensure_reg_add(&["add", &key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f"])?;
-                ensure_reg_add(&["add", &key, "/v", "MultiSelectModel", "/t", "REG_SZ", "/d", "Player", "/f"])?;
-                ensure_reg_add(&["add", &cmd_key, "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"])?;
+                reg_set_sz_hkcu(&key, Some("MUIVerb"), label)?;
+                reg_set_sz_hkcu(&key, Some("Icon"), &icon_val)?;
+                reg_set_sz_hkcu(&key, Some("MultiSelectModel"), "Player")?;
+                reg_set_sz_hkcu(&cmd_key, None, &cmd_val)?;
             }
 
             Ok(true)
         })
         .await
         .map_err(|e| format!("Explorer menu task failed: {}", e))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_utf16_null_terminated_bytes() {
+        let bytes = utf16_null_terminated_bytes("Hi");
+        assert_eq!(bytes, vec![b'H', 0, b'i', 0, 0, 0]);
+        assert_eq!(utf16_null_terminated_bytes(""), vec![0, 0]);
+    }
+
+    #[test]
+    fn test_parse_explorer_args_recognizes_action_and_existing_files() {
+        let tmp = std::env::temp_dir().join(format!("snappypdf_cli_test_{}.pdf", std::process::id()));
+        fs::write(&tmp, b"%PDF-1.7").unwrap();
+        let path_str = tmp.to_string_lossy().to_string();
+
+        let parsed = parse_explorer_args(vec!["--combine".to_string(), path_str.clone()]);
+        let payload = parsed.expect("Expected parsed action");
+        assert_eq!(payload.action, "combine");
+        assert_eq!(payload.files, vec![path_str]);
+
+        // No flag -> None
+        assert!(parse_explorer_args(vec![tmp.to_string_lossy().to_string()]).is_none());
+
+        let _ = fs::remove_file(&tmp);
     }
 }

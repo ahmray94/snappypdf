@@ -9,6 +9,7 @@ import {
   FileText,
   FolderOpen,
   HelpCircle,
+  Info,
   Layers,
   Minimize2,
   Moon,
@@ -52,6 +53,10 @@ import {
   saveAppearance,
 } from "./utils/themeEngine";
 import {
+  loadAutoUpdateChecksEnabled,
+  saveAutoUpdateChecksEnabled,
+} from "./utils/diagnostics";
+import {
   ExplorerActionPayload,
   checkGithubUpdate,
   clearRecentFiles,
@@ -93,6 +98,11 @@ const CommandPaletteModal = lazy(() =>
 const HelpGuideModal = lazy(() =>
   import("./components/HelpGuideModal").then((m) => ({ default: m.HelpGuideModal }))
 );
+const AboutDiagnosticsModal = lazy(() =>
+  import("./components/AboutDiagnosticsModal").then((m) => ({
+    default: m.AboutDiagnosticsModal,
+  }))
+);
 const ComparePdfModal = lazy(() =>
   import("./components/ComparePdfModal").then((m) => ({ default: m.ComparePdfModal }))
 );
@@ -115,6 +125,10 @@ export default function App() {
   const [recentFiles, setRecentFiles] = useState<RecentFile[]>(() => loadRecentFiles());
   const [appearance, setAppearance] = useState<AppearanceConfig>(() => loadAppearance());
   const [showAppearanceModal, setShowAppearanceModal] = useState(false);
+  const [showAboutModal, setShowAboutModal] = useState(false);
+  const [autoUpdateEnabled, setAutoUpdateEnabled] = useState<boolean>(() =>
+    loadAutoUpdateChecksEnabled()
+  );
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [showCompareModal, setShowCompareModal] = useState(false);
@@ -502,6 +516,7 @@ export default function App() {
     showBatchModal ||
     showScanModal ||
     showAppearanceModal ||
+    showAboutModal ||
     showHelpModal ||
     showCompareModal ||
     templatesModalTab !== null;
@@ -1016,14 +1031,24 @@ export default function App() {
     }
   }, []);
 
-  // Silent background check for GitHub Releases updates 2.5s after launch
+  const handleToggleAutoUpdate = useCallback((enabled: boolean) => {
+    setAutoUpdateEnabled(enabled);
+    saveAutoUpdateChecksEnabled(enabled);
+    notify(
+      enabled
+        ? "Automatic GitHub update checks enabled."
+        : "Automatic update checks disabled (strict offline mode)."
+    );
+  }, [notify]);
+
+  // Silent background check for GitHub Releases updates 2.5s after launch (skipped if user disabled auto-checks)
   useEffect(() => {
-    if (!isTauriEnv()) return;
+    if (!isTauriEnv() || !autoUpdateEnabled) return;
     const t = window.setTimeout(() => {
       runUpdateCheck(true);
     }, 2500);
     return () => window.clearTimeout(t);
-  }, [runUpdateCheck]);
+  }, [runUpdateCheck, autoUpdateEnabled]);
 
   const handleInstallUpdate = async (installerUrl: string) => {
     setInstallingUpdate(true);
@@ -1722,6 +1747,13 @@ export default function App() {
             </button>
           )}
           <button
+            className={`icon-btn ${showAboutModal ? "active" : ""}`}
+            onClick={() => setShowAboutModal(true)}
+            title="About SnappyPDF, Third-Party Licenses & Diagnostics"
+          >
+            <Info size={15} />
+          </button>
+          <button
             className="icon-btn"
             onClick={() =>
               setAppearance((prev) => ({
@@ -1880,6 +1912,7 @@ export default function App() {
               !showBatchModal &&
               !showScanModal &&
               !showAppearanceModal &&
+              !showAboutModal &&
               !showHelpModal &&
               !showCompareModal &&
               templatesModalTab === null ? (
@@ -1954,10 +1987,28 @@ export default function App() {
           <AppearanceModal
             config={appearance}
             zenMode={zenMode}
+            autoUpdateEnabled={autoUpdateEnabled}
             onChange={setAppearance}
             onToggleZen={() => setZenMode((z) => !z)}
+            onToggleAutoUpdate={handleToggleAutoUpdate}
+            onOpenAbout={() => setShowAboutModal(true)}
             onNotify={notify}
             onClose={() => setShowAppearanceModal(false)}
+          />
+        )}
+
+        {showAboutModal && (
+          <AboutDiagnosticsModal
+            tabCount={tabs.length}
+            tabKinds={tabs.map((t) => t.kind)}
+            autoUpdateEnabled={autoUpdateEnabled}
+            onToggleAutoUpdate={handleToggleAutoUpdate}
+            onCheckUpdates={() => {
+              setShowUpdateModal(true);
+              runUpdateCheck(false);
+            }}
+            onNotify={notify}
+            onClose={() => setShowAboutModal(false)}
           />
         )}
 
@@ -2030,6 +2081,7 @@ export default function App() {
             onToggleZen={() => setZenMode((z) => !z)}
             onOpenAppearance={() => setShowAppearanceModal(true)}
             onOpenHelp={() => setShowHelpModal(true)}
+            onOpenAbout={() => setShowAboutModal(true)}
             onOpenCompare={() => setShowCompareModal(true)}
             onOpenTemplates={() => setTemplatesModalTab("templates")}
             onOpenAutoFill={() => setTemplatesModalTab("autofill")}

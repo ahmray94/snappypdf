@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in SnappyPDF
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open SnappyPDF
+        2. Open a PDF / TIFF / Word / Excel file
+        3. Click '...'
+        4. See error
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Privacy-Safe Diagnostics (Optional)
+      description: Click the Info (i) icon in SnappyPDF → Copy Diagnostics and paste below. (Contains zero document data or file paths.)
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: SnappyPDF Version & Windows Edition
+      placeholder: e.g. v1.2.0 on Windows 11 24H2
+    validations:
+      required: true

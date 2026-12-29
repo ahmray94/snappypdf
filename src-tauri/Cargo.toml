@@ -1,6 +1,6 @@
 [package]
 name = "snappypdf"
-version = "1.1.0"
+version = "1.2.0"
 description = "Snappy, clutter-free PDF, Word, Excel, and Image viewer and editor"
 authors = ["SnappyPDF"]
 edition = "2021"
@@ -27,8 +27,12 @@ windows = { version = "0.62", features = [
     "Globalization",
     "Foundation",
     "Foundation_Collections",
+    "Win32_Foundation",
     "Win32_Networking_WinHttp",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
 ] }
 
 [profile.release]

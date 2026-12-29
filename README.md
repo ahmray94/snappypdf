@@ -1,8 +1,24 @@
 # SnappyPDF
 
-A fast, lightweight, clutter-free Windows desktop all-in-one viewer & editor for **PDF**, **Multi-Page TIFF / Fax**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, **PowerPoint (`.pptx`)**, **Notes / Markdown / RTF / JSON**, and **Images** — built with **Tauri v2 (Rust + React/TypeScript)**.
+[![License: MIT](https://img.shields.io/badge/License-MIT-16a34a.svg)](LICENSE)
+[![Windows Download](https://img.shields.io/badge/Download-Windows%2010%2F11%20x64-2563eb.svg)](https://github.com/ahmray94/snappypdf-releases/releases/latest)
+[![100% Free & Offline](https://img.shields.io/badge/100%25%20Free%20%26%20Offline-Zero%20Telemetry-0f172a.svg)](#privacy--security)
 
-> Tiny standalone Windows installer (~2.2 MB) and portable `.exe` (~4.4 MB) with zero Python or runtime dependencies required on Windows 10/11.
+A fast, lightweight, **100% free & open-source** Windows desktop all-in-one viewer & editor for **PDF**, **Multi-Page TIFF / Fax**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, **PowerPoint (`.pptx`)**, **Notes / Markdown / RTF / JSON**, and **Images** — built with **Tauri v2 (Rust + React/TypeScript)**.
+
+> Tiny standalone Windows installer (~2.5 MB), MSI installer (~3.1 MB), and portable `.exe` (~4.8 MB) with zero Python or runtime dependencies required on Windows 10/11 — **no subscriptions, no paywalls, no cloud uploads**.
+
+**[Download Latest Windows Release (`*-setup.exe`, `*.msi`, Portable `.exe`, `SHA256SUMS.txt`)](https://github.com/ahmray94/snappypdf-releases/releases/latest)**
+
+---
+
+## Privacy & Security
+
+- **100% Offline Processing:** Every edit, OCR scan, permanent redaction, AES-256 encryption, and digital signature runs locally on your PC.
+- **Zero Telemetry & Optional Air-Gapped Mode:** Disable GitHub update checks anytime in **About & Diagnostics (`i`)** or **Appearance Studio → Privacy & Updates**.
+- **True Permanent Redaction:** Redacted pages are burned into 250 DPI lossless PNG and stripped of underlying text streams, overlapping OCR text, and document/XMP metadata on save.
+- **AES-256 (PDF 2.0) Encryption & Crash-Safe Atomic Saves:** Password-protected PDFs use ISO 32000-2 V=5/R=6 AES-256-CBC, and saves use flushed temp files + Win32 `MoveFileExW` atomic replacement.
+- **Verified Releases:** Every GitHub release publishes `SHA256SUMS.txt`, supports silent MSI deployment (`msiexec /i SnappyPDF.msi /qn`), and includes Microsoft Store `.msix` & WinGet packaging support under `packaging/`.
 
 ---
 
@@ -36,7 +52,8 @@ A fast, lightweight, clutter-free Windows desktop all-in-one viewer & editor for
 - **Page Organizer & Bookmarks (`Ctrl+B`):** Thumbnail sidebar + **PDF Bookmarks / Outline** table of contents, drag-to-reorder thumbnails, `Ctrl+Click` / `Shift+Click` multi-page selection, rotate single or all pages 90°, **Split by Page Range** (`1-3, 4-10, 11-15` or every N pages), **Merge PDFs**, and **Extract Pages**
 - **Drag-and-Drop Merge into Open PDF:** Select 10+ PDFs (or images, TIFFs, Word, Excel, PowerPoint files) in Windows Explorer and drop them right onto your open PDF — naturally sorted `1–10`, reorderable, with one-click **Merge & Print**, optional **Always Auto-Merge** mode (toggleable in Tools), and single-step `Ctrl+Z` undo
 - **Smart Print Studio (`Ctrl+P`):** Dedicated print preview & packet layout studio with **Custom Page Ranges** (`1-4, 7, 10-15`), **Odd/Even & Reverse Order**, **Letter / Legal / A4**, **Auto-Rotate & Fit**, **2-up / 4-up Handout Sheets**, **Toner-Saver Grayscale & Crisp B&W** modes, **Include/Hide Stamps & Annotations** toggle, and one-click **Save Layout as PDF**
-- **Windows File Explorer Right-Click Quick Actions:** Automatically registered by the installer (and toggleable for portable `.exe` builds in Settings) — select 1 or 100 files in any folder → Right-Click → **SnappyPDF** → **Combine into One PDF**, **Combine & Print**, **Convert to PDF**, or **Compress PDF**
+- **Windows File Explorer Right-Click Quick Actions:** Automatically registered by the installer (and toggleable for portable `.exe` builds via native Win32 Registry APIs in Settings, with zero-wakeup `FindFirstChangeNotificationW` handoff) — select 1 or 100 files in any folder → Right-Click → **SnappyPDF** → **Combine into One PDF**, **Combine & Print**, **Convert to PDF**, or **Compress PDF**
+- **About, Third-Party Licenses & Privacy-Safe Diagnostics (`i`):** Inspect bundled open-source licenses, toggle offline mode, or copy a path-redacted diagnostic report (zero document data) for GitHub bug reports
 - **Two-Way PDF Conversions:** Convert any PDF (including scanned PDFs via automatic offline OCR!) back into **editable Word (`.docx`)**, **editable Excel (`.xlsx`)** with detected tables & currency/percent cells, or **PNG / JPG images** (150 / 200 / 300 DPI)
 - **Direct Windows Scanner Support (WIA → Searchable PDF):** Click **Scan** on the Home screen or top bar to scan single flatbed pages or multi-page ADF feeder stacks straight from any office scanner — with auto-clean paper, auto-straighten/deskew, and automatic offline Windows OCR into a searchable PDF
 - **Batch Convert & Combine (IrfanView-Style):** Queue files or an entire folder of TIFF faxes, images, Word docs, Excel sheets, PowerPoint decks, Text/MD/RTF, and PDFs → combine into one ordered PDF or batch-convert each file to PDF in one click

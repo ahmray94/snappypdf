@@ -1,6 +1,6 @@
 # SnappyPDF — Development Notes & Cross-PC Handoff
 
-> **Last Updated:** 2026-12-29 (v1.1.0 — Public Open-Source Release)
+> **Last Updated:** 2026-12-29 (v1.2.0 — Phase 2 Distribution, Trust & Polish)
 > **Public Source Repo:** `ahmray94/snappypdf` (Public — MIT License, 100% Free & Open Source)
 > **Public Showcase & Releases Repo:** `ahmray94/snappypdf-releases` (Public Windows binary releases)
 
@@ -82,13 +82,30 @@ Use this file to catch up instantly when switching PCs. Just tell Antigravity: *
 
 ---
 
-## 4. Optional Future Features & Polish (100% Free)
+## 4. Phase 2 Distribution, Trust & Polish Completed (`v1.2.0`)
 
-1. **Delete accidental `dev-mod` release** on `ahmray94/snappypdf-releases` (if still present) to keep the release history tidy (`v1.1.0` is already `latest`).
-2. **Optional Free Microsoft Store Publishing:**
-   - Add an `.msix` packaging workflow for free Microsoft Store signing (zero SmartScreen warnings).
-3. **Optional Power Features (All Free):**
-   - Interactive PDF Form Creator (create fillable fields on any PDF), Smart Pattern Redaction (auto-find SSN/email/phone), Bates Numbering, Batch OCR, Bookmark/Outline Editor, Windows Certificate Store + TSA digital signing.
-4. **Optional Rust Polish:**
-   - Replace the 600ms `handoff/` read loop in `src-tauri/src/explorer.rs` with Win32 `FindFirstChangeNotificationW`.
-   - Replace 21× `reg.exe` spawns in `explorer.rs` with direct `Win32_System_Registry` calls.
+- **Rust Backend Efficiency (`src-tauri/src/explorer.rs`):**
+  - Replaced the 600 ms `handoff/` polling loop with event-driven Win32 `FindFirstChangeNotificationW` + `WaitForSingleObject(INFINITE)` (**0 idle wakeups/sec**).
+  - Replaced 21× `reg.exe` subprocess spawns with native `Win32_System_Registry` API calls (`RegOpenKeyExW`, `RegCreateKeyExW`, `RegSetValueExW`, `RegDeleteTreeW`) + RAII handle guards.
+- **In-App Transparency, Diagnostics & Offline Mode (`src/utils/diagnostics.ts`, `src/components/AboutDiagnosticsModal.tsx`):**
+  - Added **About, Privacy & Third-Party Licenses** modal (accessible from topbar `i`, Appearance Studio, and `Ctrl+K` Command Palette).
+  - Added **Copy Diagnostics** (privacy-safe report with automatic filesystem path redaction and zero document content) + global runtime error ring buffer.
+  - Added **Automatic GitHub Update Checks** toggle (in both About & Appearance Studio) so air-gapped or managed office PCs can disable startup update checks.
+- **Release Checksums, Microsoft Store MSIX & WinGet Packaging:**
+  - `.github/workflows/release.yml` now generates and publishes `SHA256SUMS.txt` alongside NSIS, MSI, and portable `.exe` on every `v*` release.
+  - Added `.github/workflows/msix.yml` + `packaging/msix/AppxManifest.template.xml` for free Microsoft Store `.msix` signing (zero SmartScreen warnings).
+  - Added `packaging/winget/generate-winget-manifests.ps1` for `winget install ahmray94.SnappyPDF`.
+- **Public Open-Source Repo Polish:**
+  - Added `.github/ISSUE_TEMPLATE/` (`bug_report.yml`, `feature_request.yml`), `CONTRIBUTING.md`, `SECURITY.md`, and refreshed `README.md`.
+
+---
+
+## 5. Phase 3 Roadmap — Free Adobe-Acrobat-Replacing Power Features
+
+1. **Interactive Fillable Form Creator:** Drag-and-drop creation of AcroForm text inputs, checkboxes, radio buttons, dropdowns, date fields, and signature fields on any PDF.
+2. **Smart Pattern Redaction (Find & Redact):** Auto-find and permanently redact SSNs, credit cards, phones, emails, or custom regex across all pages.
+3. **Bookmark Editor, Auto-TOC & Bates Numbering:** Edit PDF outlines, auto-generate clickable Table of Contents on merge, and apply sequential Bates numbering (`EXH-00001`).
+4. **Multi-Language Offline OCR & Batch OCR Queue:** Expose all installed Windows OCR language packs + folder-wide Batch OCR to Searchable PDF.
+5. **Windows Certificate Store & RFC 3161 Timestamped Signatures:** Sign with Windows Cert Store / smart cards + trusted timestamps.
+6. **Lossless PDF Optimizer & PDF/A Archival Export:** Image downsampling & object pruning without rasterizing crisp vector text, plus PDF/A export.
+7. *(Optional housekeeping)* Delete the old accidental `dev-mod` release on `ahmray94/snappypdf-releases`.

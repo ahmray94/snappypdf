@@ -1,5 +1,6 @@
 import React from "react";
 import { AlertTriangle, Copy, RotateCcw } from "lucide-react";
+import { recordDiagnosticEvent } from "../utils/diagnostics";
 
 interface ErrorBoundaryProps {
   scopeLabel?: string;
@@ -36,6 +37,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: unknown, info: React.ErrorInfo): void {
+    recordDiagnosticEvent(`ErrorBoundary:${this.props.scopeLabel || "app"}`, error);
     console.error(`[SnappyPDF ErrorBoundary:${this.props.scopeLabel || "app"}]`, error, info);
   }
 

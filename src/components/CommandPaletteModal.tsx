@@ -9,6 +9,7 @@ import {
   FileText,
   FolderOpen,
   HelpCircle,
+  Info,
   Layers,
   LayoutTemplate,
   Maximize2,
@@ -63,6 +64,7 @@ interface CommandPaletteModalProps {
   onToggleZen: () => void;
   onOpenAppearance: () => void;
   onOpenHelp: () => void;
+  onOpenAbout: () => void;
   onOpenCompare: () => void;
   onOpenTemplates: () => void;
   onOpenAutoFill: () => void;
@@ -94,6 +96,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onToggleZen,
   onOpenAppearance,
   onOpenHelp,
+  onOpenAbout,
   onOpenCompare,
   onOpenTemplates,
   onOpenAutoFill,
@@ -227,6 +230,14 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         shortcut: "F1",
         icon: <HelpCircle size={15} color="var(--accent)" />,
         run: onOpenHelp,
+      },
+      {
+        id: "act-about",
+        group: "Workspace",
+        label: "About SnappyPDF, Licenses & Diagnostics",
+        subtitle: "Copy privacy-safe diagnostics, MIT licenses & offline update toggle",
+        icon: <Info size={15} color="var(--accent)" />,
+        run: onOpenAbout,
       },
       {
         id: "act-compare",

@@ -3,12 +3,14 @@ import {
   Check,
   FolderCog,
   Grid2x2,
+  Info,
   Maximize2,
   Moon,
   Palette,
   RotateCcw,
   Sparkles,
   Sun,
+  WifiOff,
   X,
 } from "lucide-react";
 import {
@@ -28,8 +30,11 @@ import {
 interface AppearanceModalProps {
   config: AppearanceConfig;
   zenMode: boolean;
+  autoUpdateEnabled: boolean;
   onChange: (next: AppearanceConfig) => void;
   onToggleZen: () => void;
+  onToggleAutoUpdate: (enabled: boolean) => void;
+  onOpenAbout: () => void;
   onNotify?: (msg: string) => void;
   onClose: () => void;
 }
@@ -37,8 +42,11 @@ interface AppearanceModalProps {
 export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   config,
   zenMode,
+  autoUpdateEnabled,
   onChange,
   onToggleZen,
+  onToggleAutoUpdate,
+  onOpenAbout,
   onNotify,
   onClose,
 }) => {
@@ -281,6 +289,42 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
           </div>
         )}
 
+        {/* Offline / Managed PC Auto-Update Setting */}
+        <div className="appearance-section">
+          <div className="appearance-label">Privacy &amp; Updates</div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              padding: "9px 11px",
+              borderRadius: 10,
+              border: "1px solid var(--border)",
+              background: "var(--bg-subtle)",
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              <WifiOff size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                  Automatic GitHub Update Checks
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                  Disable for strictly offline or managed office PCs
+                </div>
+              </div>
+            </div>
+            <button
+              className={`icon-btn ${autoUpdateEnabled ? "primary" : ""}`}
+              style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
+              onClick={() => onToggleAutoUpdate(!autoUpdateEnabled)}
+            >
+              {autoUpdateEnabled ? "On" : "Off"}
+            </button>
+          </div>
+        </div>
+
         {/* Footer Actions */}
         <div
           style={{
@@ -301,6 +345,16 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
               title="Hide top chrome for distraction-free reading (Ctrl+\)"
             >
               <Maximize2 size={13} /> {zenMode ? "Exit Zen Mode" : "Zen Focus (Ctrl+\\)"}
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => {
+                onClose();
+                onOpenAbout();
+              }}
+              title="About SnappyPDF, Third-Party Licenses & Diagnostics"
+            >
+              <Info size={13} /> About &amp; Diagnostics
             </button>
             <button
               className="icon-btn"

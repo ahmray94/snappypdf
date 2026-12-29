@@ -78,11 +78,22 @@ jobs:
             throw "No built Windows artifacts found to publish!"
           }
 
+          # Generate SHA256SUMS.txt for reproducible verification & WinGet packaging
+          $checksumPath = Join-Path $env:RUNNER_TEMP "SHA256SUMS.txt"
+          $checksumLines = foreach ($assetPath in $assets) {
+            $hash = (Get-FileHash -Path $assetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $assetPath
+            "$hash  $name"
+          }
+          Set-Content -Path $checksumPath -Value ($checksumLines -join "`n") -Encoding UTF8 -NoNewline
+          $assets += $checksumPath
+
           $notes = @(
-            '### Downloads (Windows 10 / 11 — 64-bit)',
+            '### Downloads (Windows 10 / 11 — 64-bit • 100% Free & Open Source)',
             '- **Setup Installer (`*-setup.exe`)** *(Recommended)* — Quick per-user Windows installer with automatic upgrades and Explorer right-click menu (no admin rights required).',
-            '- **MSI Installer (`*.msi`)** — Standard Windows MSI installer.',
-            '- **Portable (`snappypdf.exe`)** — Single self-contained executable, run from anywhere or a USB drive.'
+            '- **MSI Installer (`*.msi`)** — Standard Windows MSI installer (supports silent IT deployment via `msiexec /i SnappyPDF.msi /qn`).',
+            '- **Portable (`snappypdf.exe`)** — Single self-contained executable, run from anywhere or a USB drive.',
+            '- **Checksums (`SHA256SUMS.txt`)** — SHA-256 verification hashes for all release files.'
           ) -join "`n"
 
           gh release view $tag --repo $targetRepo *> $null

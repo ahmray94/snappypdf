@@ -1,0 +1,89 @@
+name: Build Microsoft Store MSIX Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      package_name:
+        description: "Microsoft Partner Center Package Identity Name (e.g. 12345Publisher.SnappyPDF)"
+        required: false
+        default: "ahmray94.SnappyPDF"
+      publisher:
+        description: "Microsoft Partner Center Publisher ID (e.g. CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX)"
+        required: false
+        default: "CN=SnappyPDF"
+      publisher_display_name:
+        description: "Publisher Display Name shown in Microsoft Store"
+        required: false
+        default: "SnappyPDF"
+
+jobs:
+  build-msix:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - name: Install dependencies & test
+        run: |
+          npm install
+          npm run build
+          npm test
+          cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri release binary
+        run: npm run tauri build -- --no-bundle
+
+      - name: Assemble MSIX layout and pack with MakeAppx
+        shell: pwsh
+        run: |
+          $pkg = Get-Content package.json | ConvertFrom-Json
+          $msixVer = "$($pkg.version).0"
+          $stage = Join-Path $env:RUNNER_TEMP "msix_stage"
+          $assetsDir = Join-Path $stage "Assets"
+          New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+
+          Copy-Item "src-tauri/target/release/snappypdf.exe" (Join-Path $stage "snappypdf.exe")
+          Copy-Item "src-tauri/icons/128x128@2x.png" (Join-Path $assetsDir "Square150x150Logo.png")
+          Copy-Item "src-tauri/icons/128x128.png" (Join-Path $assetsDir "Square44x44Logo.png")
+          Copy-Item "src-tauri/icons/128x128.png" (Join-Path $assetsDir "StoreLogo.png")
+
+          $manifest = Get-Content "packaging/msix/AppxManifest.template.xml" -Raw
+          $manifest = $manifest.Replace("__PACKAGE_NAME__", "${{ inputs.package_name }}")
+          $manifest = $manifest.Replace("__PUBLISHER__", "${{ inputs.publisher }}")
+          $manifest = $manifest.Replace("__PUBLISHER_DISPLAY_NAME__", "${{ inputs.publisher_display_name }}")
+          $manifest = $manifest.Replace("__VERSION__", $msixVer)
+          Set-Content -Path (Join-Path $stage "AppxManifest.xml") -Value $manifest -Encoding UTF8
+
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $makeappx) {
+            throw "makeappx.exe not found in Windows 10/11 SDK."
+          }
+
+          $outMsix = Join-Path $env:RUNNER_TEMP "SnappyPDF_$($pkg.version)_x64.msix"
+          & $makeappx pack /d $stage /p $outMsix /o
+          if ($LASTEXITCODE -ne 0) {
+            throw "makeappx pack failed with exit code $LASTEXITCODE"
+          }
+          Write-Host "Created MSIX package: $outMsix"
+
+      - name: Upload MSIX artifact for Microsoft Store Partner Center
+        uses: actions/upload-artifact@v4
+        with:
+          name: SnappyPDF-MSIX
+          path: ${{ runner.temp }}\SnappyPDF_*_x64.msix

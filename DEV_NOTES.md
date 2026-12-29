@@ -1,30 +1,27 @@
 # SnappyPDF — Development Notes & Cross-PC Handoff
 
-> **Last Updated:** 2026-12-29 (v1.1.0 — Phase 1 Commercial Readiness)
-> **Private Source Repo:** `ahmray94/snappypdf` (Private)
-> **Public Showcase & Releases Repo:** `ahmray94/snappypdf-releases` (Public — zero source code)
+> **Last Updated:** 2026-12-29 (v1.1.0 — Public Open-Source Release)
+> **Public Source Repo:** `ahmray94/snappypdf` (Public — MIT License, 100% Free & Open Source)
+> **Public Showcase & Releases Repo:** `ahmray94/snappypdf-releases` (Public Windows binary releases)
 
 Use this file to catch up instantly when switching PCs. Just tell Antigravity: *"Read `DEV_NOTES.md` and pick up where we left off."*
 
 ---
 
-## 1. Repository, Resume & Monetization Setup
+## 1. Repository & Distribution Setup
 
-- **Two-Repo Architecture:**
-  - **`ahmray94/snappypdf` (Private):** Full source code + GitHub Actions CI. Never publicly visible.
-  - **`ahmray94/snappypdf-releases` (Public):** Recruiter-ready showcase `README.md` (with Mermaid architecture diagram + engineering highlights + "read-only source access on request") and public Windows binary releases (`*-setup.exe`, `*.msi`, `snappypdf.exe`).
-  - **Resume URL:** `https://github.com/ahmray94/snappypdf-releases`
+- **100% Free & Open Source (MIT):**
+  - All features (True Permanent Redaction, AES-256 PDF 2.0 Encryption, Metadata Sanitization, Digital PFX Signing, Offline OCR, Scanner, Print Studio, PDF Compare, Multi-Page TIFF/Fax, Office Editors) are completely free with **zero Pro tiers, paywalls, or license gates**.
+  - **`ahmray94/snappypdf` (Public):** Full MIT-licensed source code + GitHub Actions CI.
+  - **`ahmray94/snappypdf-releases` (Public):** Showcase `README.md` and Windows binary releases (`*-setup.exe`, `*.msi`, `snappypdf.exe`).
 - **CI Publishing Secret:**
-  - `RELEASES_TOKEN` secret added in `ahmray94/snappypdf` → Settings → Secrets and variables → Actions (Fine-Grained PAT scoped *only* to `ahmray94/snappypdf-releases` with `Contents: Read and write`).
-  - `.github/workflows/release.yml` builds via `npm run tauri build` and publishes NSIS setup, MSI, and portable `snappypdf.exe` to `ahmray94/snappypdf-releases`.
+  - `RELEASES_TOKEN` secret in `ahmray94/snappypdf` → Settings → Secrets and variables → Actions (Fine-Grained PAT scoped to `ahmray94/snappypdf-releases` with `Contents: Read and write`).
+  - `.github/workflows/release.yml` runs typecheck, Vitest suite, Rust tests, and `npm run tauri build`, then publishes NSIS setup, MSI, and portable `snappypdf.exe` to `ahmray94/snappypdf-releases` on `v*` tags.
 - **Auto-Updater:**
-  - `src-tauri/src/updater.rs` now points to `GITHUB_REPO = "ahmray94/snappypdf-releases"`.
-  - Note: Existing `v1.0.0` installs pointed to the now-private repo and need **one manual install** of `v1.0.1+`; all future versions auto-update cleanly from `snappypdf-releases`.
-- **Commercialization & Windows Code Signing Plan:**
-  - **All dependencies are commercially permissive** (MIT / Apache-2.0 / BSD / ISC — zero GPL-only or AGPL libraries). Just keep a "Third-Party Licenses" notice when distributing commercially.
-  - **Free Windows Signing + Zero SmartScreen Warnings:** Publish an `.msix` package on the **Microsoft Store** (Individual Developer Accounts are **$0 / free** at `storedeveloper.microsoft.com`, Microsoft signs the `.msix` for free upon certification, and supports paid apps/trials/IAP).
-  - **Alternative direct `.exe` signing later:** Microsoft Artifact Signing (formerly Azure Trusted Signing) at `$9.99/mo` (US/Canada individuals).
-  - **Optional TODO before paid/Pro features:** Switch `LICENSE` in the private repo from MIT to proprietary ("All Rights Reserved") for new versions going forward.
+  - `src-tauri/src/updater.rs` points to `GITHUB_REPO = "ahmray94/snappypdf-releases"`.
+  - Note: Existing `v1.0.0` installs pointed to `ahmray94/snappypdf` and auto-update or can install `v1.1.0+` from `ahmray94/snappypdf-releases`.
+- **Optional Free Windows Code Signing (Zero SmartScreen Warnings):**
+  - Publish a free `.msix` package on the **Microsoft Store** (Individual Developer Accounts are **$0 / free** at `storedeveloper.microsoft.com`, and Microsoft signs the `.msix` for free upon certification).
 
 ---
 
@@ -64,7 +61,7 @@ Use this file to catch up instantly when switching PCs. Just tell Antigravity: *
 
 ---
 
-## 3. Phase 1 Commercial Readiness Completed (`v1.1.0`)
+## 3. Security, Reliability & QA Overhaul Completed (`v1.1.0`)
 
 - **True Permanent Redaction & Metadata Sanitization (`src/utils/pdfExport.ts`, `src/components/PdfEditor.tsx`):**
   - Pages containing `redact` annotations are permanently rasterized at 250 DPI lossless PNG on save/export/protect/sign/split/extract so underlying text, images, annotations, and form widgets are 100% destroyed (unredacted pages remain crisp selectable vectors).
@@ -85,14 +82,13 @@ Use this file to catch up instantly when switching PCs. Just tell Antigravity: *
 
 ---
 
-## 4. Next Steps (Phase 2 & Polish)
+## 4. Optional Future Features & Polish (100% Free)
 
-1. **Delete accidental `dev-mod` release** on `ahmray94/snappypdf-releases` (if still present) so `v1.1.0` is cleanly the latest public release.
-2. **Install `v1.1.0` once manually** on PCs still running `v1.0.0` (so the auto-updater uses `snappypdf-releases`).
-3. **Phase 2 — Commercial Monetization & Store Signing:**
-   - Add Microsoft Store `.msix` packaging workflow (free trusted Windows code signing, zero SmartScreen warnings).
-   - Add offline Ed25519 license verification + Merchant of Record (Paddle / Lemon Squeezy / Store IAP) + Free vs. Pro tier boundaries.
-   - Switch `LICENSE` to proprietary EULA + add in-app **About & Third-Party Licenses** dialog.
+1. **Delete accidental `dev-mod` release** on `ahmray94/snappypdf-releases` (if still present) to keep the release history tidy (`v1.1.0` is already `latest`).
+2. **Optional Free Microsoft Store Publishing:**
+   - Add an `.msix` packaging workflow for free Microsoft Store signing (zero SmartScreen warnings).
+3. **Optional Power Features (All Free):**
+   - Interactive PDF Form Creator (create fillable fields on any PDF), Smart Pattern Redaction (auto-find SSN/email/phone), Bates Numbering, Batch OCR, Bookmark/Outline Editor, Windows Certificate Store + TSA digital signing.
 4. **Optional Rust Polish:**
    - Replace the 600ms `handoff/` read loop in `src-tauri/src/explorer.rs` with Win32 `FindFirstChangeNotificationW`.
    - Replace 21× `reg.exe` spawns in `explorer.rs` with direct `Win32_System_Registry` calls.

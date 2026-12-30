@@ -71,6 +71,7 @@ export const TextEditor = forwardRef<EditorHandle, TextEditorProps>(
     const [replaceQuery, setReplaceQuery] = useState("");
     const [caseSensitive, setCaseSensitive] = useState(false);
     const [matchOffsets, setMatchOffsets] = useState<number[]>([]);
+    const [matchesCapped, setMatchesCapped] = useState(false);
     const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
     const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -82,12 +83,21 @@ export const TextEditor = forwardRef<EditorHandle, TextEditorProps>(
       return () => window.clearTimeout(timer);
     }, [content]);
 
-    const linesCount = useMemo(() => (content ? content.split(/\r?\n/).length : 1), [content]);
+    const linesCount = useMemo(() => {
+      if (!debouncedContent) return 1;
+      let count = 1;
+      for (let i = 0; i < debouncedContent.length; i++) {
+        if (debouncedContent.charCodeAt(i) === 10) count++;
+      }
+      return count;
+    }, [debouncedContent]);
+    const showGutter = showLineNums && linesCount <= 25000;
     const lineNumbersText = useMemo(() => {
+      if (!showGutter) return "";
       const nums = new Array<string>(linesCount);
       for (let i = 0; i < linesCount; i++) nums[i] = String(i + 1);
       return nums.join("\n");
-    }, [linesCount]);
+    }, [linesCount, showGutter]);
     const wordCount = useMemo(() => {
       const trimmed = debouncedContent.trim();
       return trimmed ? trimmed.split(/\s+/).length : 0;
@@ -108,26 +118,34 @@ export const TextEditor = forwardRef<EditorHandle, TextEditorProps>(
       return sanitizeHtml(markdownToHtml(debouncedContent), { allowCheckboxes: true });
     }, [debouncedContent, viewMode]);
 
-    // Track matches
+    // Track matches on debounced text with a hard cap so 5 MB logs stay snappy
     useEffect(() => {
       if (!showSearch || !findQuery) {
         setMatchOffsets([]);
+        setMatchesCapped(false);
         setActiveMatchIdx(0);
         return;
       }
-      const haystack = caseSensitive ? content : content.toLowerCase();
+      const MAX_TEXT_MATCHES = 10000;
+      const haystack = caseSensitive ? debouncedContent : debouncedContent.toLowerCase();
       const needle = caseSensitive ? findQuery : findQuery.toLowerCase();
       const offsets: number[] = [];
+      let capped = false;
       let pos = 0;
       while (pos <= haystack.length) {
         const idx = haystack.indexOf(needle, pos);
         if (idx === -1) break;
+        if (offsets.length >= MAX_TEXT_MATCHES) {
+          capped = true;
+          break;
+        }
         offsets.push(idx);
         pos = idx + Math.max(1, needle.length);
       }
       setMatchOffsets(offsets);
+      setMatchesCapped(capped);
       setActiveMatchIdx(0);
-    }, [showSearch, findQuery, caseSensitive, content]);
+    }, [showSearch, findQuery, caseSensitive, debouncedContent]);
 
     const selectMatchAt = (idx: number) => {
       if (matchOffsets.length === 0) return;
@@ -379,8 +397,10 @@ export const TextEditor = forwardRef<EditorHandle, TextEditorProps>(
               >
                 Aa
               </button>
-              <span style={{ fontSize: 11, color: "var(--text-muted)", minWidth: 36, textAlign: "center" }}>
-                {matchOffsets.length > 0 ? `${activeMatchIdx + 1}/${matchOffsets.length}` : "0"}
+              <span style={{ fontSize: 11, color: "var(--text-muted)", minWidth: 44, textAlign: "center" }}>
+                {matchOffsets.length > 0
+                  ? `${activeMatchIdx + 1}/${matchOffsets.length.toLocaleString()}${matchesCapped ? "+" : ""}`
+                  : "0"}
               </span>
               <button className="mini-icon-btn" onClick={() => selectMatchAt(activeMatchIdx - 1)}>
                 <ChevronUp size={14} />
@@ -416,7 +436,7 @@ export const TextEditor = forwardRef<EditorHandle, TextEditorProps>(
         <div className="text-editor-body">
           {viewMode !== "preview" && (
             <div className="text-editor-pane">
-              {showLineNums && (
+              {showGutter && (
                 <div
                   ref={gutterRef}
                   className="text-line-gutter"

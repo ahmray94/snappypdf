@@ -18,7 +18,7 @@
   WriteRegStr HKCU "Software\Classes\*\shell\SnappyPDF" "Icon" "$INSTDIR\snappypdf.exe,0"
   WriteRegStr HKCU "Software\Classes\*\shell\SnappyPDF" "SubCommands" ""
   WriteRegStr HKCU "Software\Classes\*\shell\SnappyPDF" "MultiSelectModel" "Player"
-  WriteRegStr HKCU "Software\Classes\*\shell\SnappyPDF" "AppliesTo" ".pdf OR .tif OR .tiff OR .png OR .jpg OR .jpeg OR .webp OR .bmp OR .gif OR .docx OR .xlsx OR .xls OR .csv OR .pptx OR .txt OR .md OR .rtf"
+  WriteRegStr HKCU "Software\Classes\*\shell\SnappyPDF" "AppliesTo" ".pdf OR .tif OR .tiff OR .png OR .jpg OR .jpeg OR .webp OR .bmp OR .gif OR .docx OR .dotx OR .docm OR .dotm OR .xlsx OR .xls OR .xlsm OR .xlsb OR .xltx OR .xltm OR .csv OR .pptx OR .ppsx OR .potx OR .pptm OR .ppsm OR .eml OR .ics OR .vcf OR .txt OR .md OR .rtf"
 
   WriteRegStr HKCU "Software\Classes\*\shell\SnappyPDF\shell\01_combine" "MUIVerb" "Combine into One PDF"
   WriteRegStr HKCU "Software\Classes\*\shell\SnappyPDF\shell\01_combine" "Icon" "$INSTDIR\snappypdf.exe,0"

@@ -1,25 +1,32 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, RotateCcw, X } from "lucide-react";
+import { Check, ImagePlus, RotateCcw, Trash2, X } from "lucide-react";
+import {
+  SavedSignatureItem,
+  SignatureVaultKind,
+  TypedSigStyle,
+  addSignatureVaultItem,
+  loadSignatureVault,
+  removeSignatureVaultItem,
+  renderTypedSignatureDataUrl,
+} from "../utils/signatureVault";
+import { resizeImageToStampDataUrl } from "../utils/stampLibrary";
+import { pickOpenFiles } from "../utils/tauriBridge";
 
 interface SignatureModalProps {
   onClose: () => void;
-  onApply: (dataUrl: string) => void;
+  onApply: (dataUrl: string, kind?: SignatureVaultKind) => void;
 }
 
-const SIG_STORAGE_KEY = "snappypdf_saved_signatures_v1";
-
 export const SignatureModal: React.FC<SignatureModalProps> = ({ onClose, onApply }) => {
+  const [vaultKind, setVaultKind] = useState<SignatureVaultKind>("signature");
   const [mode, setMode] = useState<"draw" | "type">("draw");
   const [inkColor, setInkColor] = useState("#0f172a");
-  const [typedName, setTypedName] = useState("");
-  const [savedSigs, setSavedSigs] = useState<string[]>(() => {
-    try {
-      const raw = localStorage.getItem(SIG_STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [typedText, setTypedText] = useState("");
+  const [typedStyle, setTypedStyle] = useState<TypedSigStyle>("script");
+  const [includeDate, setIncludeDate] = useState(false);
+  const [customLabel, setCustomLabel] = useState("");
+  const [savedItems, setSavedItems] = useState<SavedSignatureItem[]>(() => loadSignatureVault());
+  const [uploading, setUploading] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef(false);
@@ -60,7 +67,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({ onClose, onApply
     const ctx = canvas.getContext("2d")!;
     const { x, y } = getPos(e);
     ctx.strokeStyle = inkColor;
-    ctx.lineWidth = 3.2;
+    ctx.lineWidth = vaultKind === "initials" ? 4.2 : 3.2;
     ctx.beginPath();
     ctx.moveTo(x, y);
   };
@@ -77,60 +84,125 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({ onClose, onApply
     drawingRef.current = false;
   };
 
-  const saveAndApply = (dataUrl: string) => {
-    const next = [dataUrl, ...savedSigs.filter((s) => s !== dataUrl)].slice(0, 4);
-    setSavedSigs(next);
-    try {
-      localStorage.setItem(SIG_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-    onApply(dataUrl);
+  const saveAndApply = (dataUrl: string, kind: SignatureVaultKind, labelHint: string) => {
+    const updated = addSignatureVaultItem({
+      label: customLabel.trim() || labelHint,
+      kind,
+      dataUrl,
+    });
+    setSavedItems(updated);
+    setCustomLabel("");
+    onApply(dataUrl, kind);
   };
 
   const handleCreate = () => {
     if (mode === "draw") {
       if (!canvasRef.current || !hasStrokeRef.current) return;
-      saveAndApply(canvasRef.current.toDataURL("image/png"));
+      saveAndApply(
+        canvasRef.current.toDataURL("image/png"),
+        vaultKind,
+        vaultKind === "initials" ? "My Initials" : "My Signature"
+      );
     } else {
-      if (!typedName.trim()) return;
-      const off = document.createElement("canvas");
-      off.width = 520;
-      off.height = 160;
-      const ctx = off.getContext("2d")!;
-      ctx.fillStyle = inkColor;
-      ctx.font = 'italic 54px "Brush Script MT", "Segoe Script", Georgia, cursive';
-      ctx.textBaseline = "middle";
-      ctx.fillText(typedName.trim(), 20, 84);
-      saveAndApply(off.toDataURL("image/png"));
+      if (!typedText.trim()) return;
+      const dataUrl = renderTypedSignatureDataUrl(
+        typedText,
+        inkColor,
+        typedStyle,
+        includeDate && vaultKind === "signature"
+      );
+      saveAndApply(
+        dataUrl,
+        vaultKind,
+        typedText.trim().slice(0, 28)
+      );
     }
   };
 
+  const handleUploadImage = async () => {
+    setUploading(true);
+    try {
+      const picked = await pickOpenFiles(false, "image");
+      if (!picked[0]) return;
+      const { dataUrl } = await resizeImageToStampDataUrl(picked[0].bytes, picked[0].name);
+      const label = picked[0].name.replace(/\.[^.]+$/, "").slice(0, 28) || "Uploaded Signature";
+      saveAndApply(dataUrl, vaultKind, label);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const previewFontFamily =
+    typedStyle === "elegant"
+      ? 'Georgia, "Times New Roman", serif'
+      : typedStyle === "clean"
+      ? '"Segoe UI", Arial, sans-serif'
+      : '"Brush Script MT", "Segoe Script", Georgia, cursive';
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card"
+        style={{ width: 540, maxHeight: "90vh", overflowY: "auto" }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-          <h3 style={{ fontSize: 16, fontWeight: 700 }}>Add Signature</h3>
+          <div>
+            <h3 style={{ fontSize: 16, fontWeight: 700 }}>Signature &amp; Initials Vault</h3>
+            <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+              Save multiple reusable signatures &amp; initials permanently on this PC
+            </div>
+          </div>
           <button className="mini-icon-btn" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
 
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <div style={{ display: "flex", gap: 6 }}>
+        {/* Kind selector + Draw/Type/Upload + Ink colors */}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+          <div style={{ display: "flex", gap: 4 }}>
+            <button
+              className={`icon-btn ${vaultKind === "signature" ? "active" : ""}`}
+              style={{ height: 28, fontSize: 12 }}
+              onClick={() => setVaultKind("signature")}
+            >
+              Signature
+            </button>
+            <button
+              className={`icon-btn ${vaultKind === "initials" ? "active" : ""}`}
+              style={{ height: 28, fontSize: 12 }}
+              onClick={() => setVaultKind("initials")}
+            >
+              Initials
+            </button>
+          </div>
+
+          <div style={{ display: "flex", gap: 4 }}>
             <button
               className={`icon-btn ${mode === "draw" ? "active" : ""}`}
+              style={{ height: 28, fontSize: 12 }}
               onClick={() => setMode("draw")}
             >
               Draw
             </button>
             <button
               className={`icon-btn ${mode === "type" ? "active" : ""}`}
+              style={{ height: 28, fontSize: 12 }}
               onClick={() => setMode("type")}
             >
               Type
             </button>
+            <button
+              className="icon-btn"
+              style={{ height: 28, fontSize: 12 }}
+              disabled={uploading}
+              onClick={handleUploadImage}
+              title="Import scanned signature or initials PNG/JPG"
+            >
+              <ImagePlus size={13} /> {uploading ? "..." : "Upload"}
+            </button>
           </div>
+
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             {["#0f172a", "#1d4ed8", "#be123c"].map((c) => (
               <button
@@ -142,6 +214,19 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({ onClose, onApply
             ))}
           </div>
         </div>
+
+        {/* Optional Vault Label */}
+        <input
+          type="text"
+          className="print-text-input"
+          placeholder={
+            vaultKind === "initials"
+              ? "Label (optional, e.g. My Initials)"
+              : "Label (optional, e.g. Manager Signature, Full Name)"
+          }
+          value={customLabel}
+          onChange={(e) => setCustomLabel(e.target.value)}
+        />
 
         {mode === "draw" ? (
           <div
@@ -155,9 +240,15 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({ onClose, onApply
           >
             <canvas
               ref={canvasRef}
-              width={440}
-              height={160}
-              style={{ width: "100%", height: 160, cursor: "crosshair", touchAction: "none", display: "block" }}
+              width={480}
+              height={150}
+              style={{
+                width: "100%",
+                height: 150,
+                cursor: "crosshair",
+                touchAction: "none",
+                display: "block",
+              }}
               onPointerDown={handleDown}
               onPointerMove={handleMove}
               onPointerUp={handleUp}
@@ -166,7 +257,13 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({ onClose, onApply
               className="mini-icon-btn"
               title="Clear"
               onClick={clearCanvas}
-              style={{ position: "absolute", top: 6, right: 6, background: "#f3f4f6", color: "#374151" }}
+              style={{
+                position: "absolute",
+                top: 6,
+                right: 6,
+                background: "#f3f4f6",
+                color: "#374151",
+              }}
             >
               <RotateCcw size={14} />
             </button>
@@ -176,62 +273,101 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({ onClose, onApply
             <input
               autoFocus
               type="text"
-              placeholder="Type your name..."
-              value={typedName}
-              onChange={(e) => setTypedName(e.target.value)}
-              style={{
-                height: 38,
-                borderRadius: 8,
-                border: "1px solid var(--border)",
-                background: "var(--bg-subtle)",
-                padding: "0 12px",
-                fontSize: 14,
-                outline: "none",
-                userSelect: "text",
-              }}
+              className="print-text-input"
+              style={{ height: 36, fontSize: 13.5 }}
+              placeholder={vaultKind === "initials" ? "Type initials (e.g. JD)" : "Type your name..."}
+              value={typedText}
+              onChange={(e) => setTypedText(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && handleCreate()}
             />
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
+              <div style={{ display: "flex", gap: 4 }}>
+                {(["script", "elegant", "clean"] as TypedSigStyle[]).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    className={`icon-btn ${typedStyle === st ? "active" : ""}`}
+                    style={{ height: 24, fontSize: 11, textTransform: "capitalize" }}
+                    onClick={() => setTypedStyle(st)}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+              {vaultKind === "signature" && (
+                <label className="print-check-inline" style={{ fontSize: 11.5 }}>
+                  <input
+                    type="checkbox"
+                    checked={includeDate}
+                    onChange={(e) => setIncludeDate(e.target.checked)}
+                  />
+                  Include today&apos;s date
+                </label>
+              )}
+            </div>
             <div
               style={{
-                height: 110,
+                height: 100,
                 background: "#fff",
                 border: "1px solid var(--border)",
                 borderRadius: 10,
                 display: "flex",
+                flexDirection: "column",
                 alignItems: "center",
                 justifyContent: "center",
                 color: inkColor,
-                fontSize: 42,
-                fontStyle: "italic",
-                fontFamily: '"Brush Script MT", "Segoe Script", Georgia, cursive',
+                fontSize: typedStyle === "clean" ? 36 : 42,
+                fontStyle: typedStyle === "clean" ? "normal" : "italic",
+                fontWeight: typedStyle === "clean" ? 700 : 500,
+                fontFamily: previewFontFamily,
                 overflow: "hidden",
               }}
             >
-              {typedName || "Your Signature"}
+              <span>{typedText || (vaultKind === "initials" ? "JD" : "Your Signature")}</span>
+              {includeDate && vaultKind === "signature" && (
+                <span style={{ fontSize: 11.5, fontFamily: '"Segoe UI", sans-serif', fontStyle: "normal", opacity: 0.72 }}>
+                  {new Date().toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}
+                </span>
+              )}
             </div>
           </div>
         )}
 
-        {savedSigs.length > 0 && (
-          <div>
-            <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginBottom: 6 }}>
-              Saved Signatures (click to place)
+        {/* Saved Vault Grid */}
+        {savedItems.length > 0 && (
+          <div style={{ borderTop: "1px solid var(--border)", paddingTop: 10 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)", marginBottom: 7 }}>
+              Saved Vault ({savedItems.length}) — click to place
             </div>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              {savedSigs.map((sig, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => onApply(sig)}
-                  style={{
-                    height: 44,
-                    padding: "4px 10px",
-                    background: "#fff",
-                    border: "1px solid var(--border)",
-                    borderRadius: 8,
-                    cursor: "pointer",
-                  }}
+            <div className="sig-vault-grid">
+              {savedItems.map((item) => (
+                <div
+                  key={item.id}
+                  className="saved-stamp-tile"
+                  style={{ minHeight: 62, background: "#ffffff" }}
+                  onClick={() => onApply(item.dataUrl, item.kind)}
+                  title={`Click to place "${item.label}"`}
                 >
-                  <img src={sig} alt="saved sig" style={{ height: "100%", objectFit: "contain" }} />
-                </button>
+                  <button
+                    className="saved-stamp-del"
+                    title="Delete from vault"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSavedItems(removeSignatureVaultItem(item.id));
+                    }}
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                  <img
+                    src={item.dataUrl}
+                    alt={item.label}
+                    style={{ maxHeight: 32, maxWidth: "90%", objectFit: "contain" }}
+                  />
+                  <span style={{ fontSize: 10, fontWeight: 700, color: "#475569", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {item.kind === "initials" ? "[Init] " : ""}
+                    {item.label}
+                  </span>
+                </div>
               ))}
             </div>
           </div>
@@ -242,7 +378,7 @@ export const SignatureModal: React.FC<SignatureModalProps> = ({ onClose, onApply
             Cancel
           </button>
           <button className="icon-btn primary" onClick={handleCreate}>
-            <Check size={15} /> Place Signature
+            <Check size={15} /> Save &amp; Place {vaultKind === "initials" ? "Initials" : "Signature"}
           </button>
         </div>
       </div>

@@ -236,15 +236,18 @@ export async function compareTwoPdfBytes(
   bytesB: Uint8Array,
   onProgress?: (msg: string) => void
 ): Promise<PageCompareResult[]> {
-  onProgress?.("Loading Original PDF...");
-  const proxyA = await pdfjsLib.getDocument({ data: bytesA.slice() }).promise;
-  onProgress?.("Loading Revised PDF...");
-  const proxyB = await pdfjsLib.getDocument({ data: bytesB.slice() }).promise;
-
-  const maxPages = Math.max(proxyA.numPages, proxyB.numPages);
+  let proxyA: pdfjsLib.PDFDocumentProxy | null = null;
+  let proxyB: pdfjsLib.PDFDocumentProxy | null = null;
   const results: PageCompareResult[] = [];
 
   try {
+    onProgress?.("Loading Original PDF...");
+    proxyA = await pdfjsLib.getDocument({ data: bytesA.slice() }).promise;
+    onProgress?.("Loading Revised PDF...");
+    proxyB = await pdfjsLib.getDocument({ data: bytesB.slice() }).promise;
+
+    const maxPages = Math.max(proxyA.numPages, proxyB.numPages);
+
     for (let p = 1; p <= maxPages; p++) {
       onProgress?.(`Comparing page ${p} of ${maxPages}...`);
       const existsInA = p <= proxyA.numPages;
@@ -295,8 +298,8 @@ export async function compareTwoPdfBytes(
       });
     }
   } finally {
-    proxyA.destroy().catch(() => {});
-    proxyB.destroy().catch(() => {});
+    proxyA?.destroy().catch(() => {});
+    proxyB?.destroy().catch(() => {});
   }
 
   return results;

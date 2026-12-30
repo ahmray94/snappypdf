@@ -24,6 +24,9 @@ const TextEditor = lazy(() =>
 const PowerPointViewer = lazy(() =>
   import("./PowerPointViewer").then((m) => ({ default: m.PowerPointViewer }))
 );
+const OutlookItemViewer = lazy(() =>
+  import("./OutlookItemViewer").then((m) => ({ default: m.OutlookItemViewer }))
+);
 
 const EditorLoadingFallback = (
   <div
@@ -58,6 +61,7 @@ interface TabPaneProps {
   onOpenNewPdfTab: (title: string, bytes: Uint8Array) => void;
   onOpenNewWordTab: (title: string, html: string) => void;
   onOpenNewExcelTab: (title: string, sheets: SheetData[]) => void;
+  onOpenAttachmentFile?: (name: string, bytes: Uint8Array) => void;
   onToggleDropMergeAuto: () => void;
   onOpenCompare: () => void;
   onOpenAutoFill: () => void;
@@ -82,6 +86,7 @@ export const TabPane: React.FC<TabPaneProps> = React.memo(
     onOpenNewPdfTab,
     onOpenNewWordTab,
     onOpenNewExcelTab,
+    onOpenAttachmentFile,
     onToggleDropMergeAuto,
     onOpenCompare,
     onOpenAutoFill,
@@ -171,10 +176,24 @@ export const TabPane: React.FC<TabPaneProps> = React.memo(
               )}
               {tab.kind === "tiff" && <TiffFaxEditor ref={handleRef} {...commonProps} />}
               {tab.kind === "image" && <ImageEditor ref={handleRef} {...commonProps} />}
-              {tab.kind === "docx" && <WordEditor ref={handleRef} {...commonProps} />}
+              {tab.kind === "docx" && (
+                <WordEditor
+                  ref={handleRef}
+                  onOpenNewWordTab={onOpenNewWordTab}
+                  onOpenAutoFill={onOpenAutoFill}
+                  {...commonProps}
+                />
+              )}
               {tab.kind === "xlsx" && <ExcelEditor ref={handleRef} {...commonProps} />}
               {tab.kind === "text" && <TextEditor ref={handleRef} {...commonProps} />}
               {tab.kind === "pptx" && <PowerPointViewer ref={handleRef} {...commonProps} />}
+              {tab.kind === "outlook" && (
+                <OutlookItemViewer
+                  ref={handleRef}
+                  onOpenAttachmentFile={onOpenAttachmentFile}
+                  {...commonProps}
+                />
+              )}
             </Suspense>
           </ErrorBoundary>
         </div>

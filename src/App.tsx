@@ -1187,6 +1187,13 @@ export default function App() {
     [placeTabInWorkspace]
   );
 
+  const handleOpenAttachmentFile = useCallback(
+    (name: string, bytes: Uint8Array) => {
+      openPickedFile(name, null, bytes);
+    },
+    [openPickedFile]
+  );
+
   const openGeneratedTextTab = useCallback(
     (title: string, initialText: string) => {
       placeTabInWorkspace({
@@ -1821,6 +1828,7 @@ export default function App() {
               onOpenNewPdfTab={openGeneratedPdfTab}
               onOpenNewWordTab={openGeneratedWordTab}
               onOpenNewExcelTab={openGeneratedExcelTab}
+              onOpenAttachmentFile={handleOpenAttachmentFile}
               onToggleDropMergeAuto={handleToggleDropMergeAuto}
               onOpenCompare={handleOpenCompareModal}
               onOpenAutoFill={handleOpenAutoFillModal}

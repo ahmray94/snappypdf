@@ -31,6 +31,11 @@ import {
   loadCustomTemplates,
   saveAutoFillProfile,
 } from "../utils/templatesAndAutofill";
+import {
+  AUTOCOMPLETE_WORD_FORMS,
+  AutoCompleteWordFormId,
+  buildAutoCompleteWordFormHtml,
+} from "../utils/wordForms";
 
 interface TemplatesAutoFillModalProps {
   initialTab?: "templates" | "autofill";
@@ -151,6 +156,12 @@ export const TemplatesAutoFillModal: React.FC<TemplatesAutoFillModalProps> = ({
     }
   };
 
+  const handleOpenWordForm = (id: AutoCompleteWordFormId, fileName: string, title: string) => {
+    onOpenNewWordTab(fileName, buildAutoCompleteWordFormHtml(id, profile));
+    onNotify(`Created "${title}" from auto-complete Word form.`);
+    onClose();
+  };
+
   const isPdfActive = activeTab?.kind === "pdf";
   const canSaveActive =
     activeTab &&
@@ -201,7 +212,7 @@ export const TemplatesAutoFillModal: React.FC<TemplatesAutoFillModalProps> = ({
             className={`seg-btn ${tab === "templates" ? "active" : ""}`}
             onClick={() => setTab("templates")}
           >
-            <LayoutTemplate size={13} /> Office Templates ({BUILTIN_TEMPLATES.length + customTemplates.length})
+            <LayoutTemplate size={13} /> Office Templates ({BUILTIN_TEMPLATES.length + AUTOCOMPLETE_WORD_FORMS.length + customTemplates.length})
           </button>
           <button
             className={`seg-btn ${tab === "autofill" ? "active" : ""}`}
@@ -244,6 +255,36 @@ export const TemplatesAutoFillModal: React.FC<TemplatesAutoFillModalProps> = ({
                   </div>
                   <div style={{ fontSize: 11.5, color: "var(--text-secondary)", textAlign: "left", lineHeight: 1.4 }}>
                     {tpl.subtitle}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {/* Auto-Complete Word Forms (v1.4.0) */}
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-secondary)", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+              Auto-Complete Word Forms ({AUTOCOMPLETE_WORD_FORMS.length})
+            </div>
+            <div className="templates-grid">
+              {AUTOCOMPLETE_WORD_FORMS.map((wf) => (
+                <button
+                  key={wf.id}
+                  className="template-card"
+                  onClick={() => handleOpenWordForm(wf.id, wf.fileName, wf.title)}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
+                    <span
+                      className="template-icon-pill"
+                      style={{ background: "rgba(37, 99, 235, 0.12)", color: "#2563eb" }}
+                    >
+                      <FileText size={15} />
+                    </span>
+                    <span className="tab-kind-pill docx">docx</span>
+                  </div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: "var(--text-primary)", textAlign: "left" }}>
+                    {wf.title}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-secondary)", textAlign: "left", lineHeight: 1.4 }}>
+                    {wf.subtitle}
                   </div>
                 </button>
               ))}

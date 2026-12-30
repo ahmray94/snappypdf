@@ -121,7 +121,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           or click to browse files &nbsp;•&nbsp; Ctrl+O
         </div>
         <div className="format-chips-row">
-          {["PDF", "TIFF / Fax", "DOCX", "XLSX / CSV", "PPTX", "MD / TXT / RTF", "Images"].map((f) => (
+          {["PDF", "TIFF / Fax", "DOCX / DOTX", "XLSX / XLSM / XLSB", "PPTX / PPSX", "EML / ICS / VCF", "MD / TXT / RTF", "Images"].map((f) => (
             <span key={f} className="format-chip">
               {f}
             </span>

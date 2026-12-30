@@ -68,7 +68,7 @@ export async function convertFileToPdfBytes(
       import("./pdfExport"),
     ]);
     const html = await docxBytesToHtml(bytes);
-    const base = name.replace(/\.docx$/i, "");
+    const base = name.replace(/\.(docx|dotx|docm|dotm)$/i, "");
     return await wordHtmlToPdfBytes(html, base);
   }
 
@@ -80,8 +80,19 @@ export async function convertFileToPdfBytes(
         import("./pdfExport"),
       ]);
     const sheets = xlsxBytesToSheets(bytes, getExtension(name) === "csv");
-    const base = name.replace(/\.(xlsx|xls|csv)$/i, "");
+    const base = name.replace(/\.(xlsx|xls|xlsm|xlsb|xltx|xltm|csv)$/i, "");
     return await sheetsToPdfBytes(sheets, base, evaluateAndFormatSheetCell);
+  }
+
+  if (kind === "outlook") {
+    const [{ outlookItemToHtml, parseOutlookBytes }, { wordHtmlToPdfBytes }] = await Promise.all([
+      import("./outlookIO"),
+      import("./pdfExport"),
+    ]);
+    const parsed = parseOutlookBytes(bytes, name);
+    const html = outlookItemToHtml(parsed);
+    const base = name.replace(/\.(eml|ics|vcf)$/i, "");
+    return await wordHtmlToPdfBytes(html, base);
   }
 
   if (kind === "text") {

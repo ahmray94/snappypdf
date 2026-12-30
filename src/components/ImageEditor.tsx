@@ -481,26 +481,36 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
         return;
       }
       const full = await renderFlattenedCanvas();
-      const sx = Math.round(cropRect.x * full.width);
-      const sy = Math.round(cropRect.y * full.height);
-      const sw = Math.max(10, Math.round(cropRect.w * full.width));
-      const sh = Math.max(10, Math.round(cropRect.h * full.height));
-      const cropped = document.createElement("canvas");
-      cropped.width = sw;
-      cropped.height = sh;
-      cropped.getContext("2d")!.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
+      let cropped: HTMLCanvasElement | null = null;
+      try {
+        const sx = Math.round(cropRect.x * full.width);
+        const sy = Math.round(cropRect.y * full.height);
+        const sw = Math.max(10, Math.round(cropRect.w * full.width));
+        const sh = Math.max(10, Math.round(cropRect.h * full.height));
+        cropped = document.createElement("canvas");
+        cropped.width = sw;
+        cropped.height = sh;
+        cropped.getContext("2d")!.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
 
-      const blob = await new Promise<Blob | null>((res) => cropped.toBlob(res, "image/png"));
-      if (blob) {
-        const buf = new Uint8Array(await blob.arrayBuffer());
-        setRotation(0);
-        setFlipH(false);
-        setFlipV(false);
-        setBrightness(100);
-        setContrast(100);
-        setGrayscale(false);
-        setAnnotations([]);
-        onUpdateTabMeta({ bytes: buf, dirty: true });
+        const blob = await new Promise<Blob | null>((res) => cropped!.toBlob(res, "image/png"));
+        if (blob) {
+          const buf = new Uint8Array(await blob.arrayBuffer());
+          setRotation(0);
+          setFlipH(false);
+          setFlipV(false);
+          setBrightness(100);
+          setContrast(100);
+          setGrayscale(false);
+          setAnnotations([]);
+          onUpdateTabMeta({ bytes: buf, dirty: true });
+        }
+      } finally {
+        full.width = 0;
+        full.height = 0;
+        if (cropped) {
+          cropped.width = 0;
+          cropped.height = 0;
+        }
       }
       setCropMode(false);
       setCropRect(null);
@@ -515,8 +525,9 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
 
     const handleSave = useCallback(
       async (saveAs = false) => {
+        let canvas: HTMLCanvasElement | null = null;
         try {
-          const canvas = await renderFlattenedCanvas();
+          canvas = await renderFlattenedCanvas();
           let targetPath = saveAs ? null : tab.path;
           if (!targetPath) {
             targetPath = await pickSaveFile(tab.title, ["png", "jpg", "jpeg", "webp"], "Image File");
@@ -524,7 +535,7 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
           }
           const ext = getExtension(targetPath);
           const mime = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "webp" ? "image/webp" : "image/png";
-          const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, mime, 0.94));
+          const blob = await new Promise<Blob | null>((res) => canvas!.toBlob(res, mime, 0.94));
           if (!blob) return;
           const bytes = new Uint8Array(await blob.arrayBuffer());
           await writeFileBytes(targetPath, bytes);
@@ -533,14 +544,20 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
           onNotify(`Saved ${newTitle}`);
         } catch (err) {
           onNotify(`Save failed: ${String(err)}`);
+        } finally {
+          if (canvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
         }
       },
       [renderFlattenedCanvas, tab.path, tab.title, onUpdateTabMeta, onNotify]
     );
 
     const handleExportPdf = useCallback(async () => {
+      let canvas: HTMLCanvasElement | null = null;
       try {
-        const canvas = await renderFlattenedCanvas();
+        canvas = await renderFlattenedCanvas();
         const pdfBytes =
           ocrLines.length > 0
             ? await canvasesWithOcrToSearchablePdfBytes([{ canvas, ocrLines }])
@@ -550,14 +567,20 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
         onNotify(ocrLines.length > 0 ? "Converted image to searchable PDF!" : "Converted image to PDF in a new tab!");
       } catch (err) {
         onNotify(`PDF export failed: ${String(err)}`);
+      } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       }
     }, [renderFlattenedCanvas, ocrLines, tab.title, onOpenNewPdfTab, onNotify]);
 
     const runOcr = async () => {
       if (ocrBusy) return;
       setOcrBusy(true);
+      let canvas: HTMLCanvasElement | null = null;
       try {
-        const canvas = await renderFlattenedCanvas();
+        canvas = await renderFlattenedCanvas();
         const pngBytes = await canvasToPngBytes(canvas);
         const res = await runOcrOnPngBytes(pngBytes);
         setOcrLines(res.lines);
@@ -565,18 +588,28 @@ export const ImageEditor = forwardRef<EditorHandle, ImageEditorProps>(
       } catch (err) {
         onNotify(`OCR failed: ${String(err)}`);
       } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
         setOcrBusy(false);
       }
     };
 
     const getSessionDraft = useCallback(async () => {
+      let canvas: HTMLCanvasElement | null = null;
       try {
         if (!imgEl) return { bytes: tab.bytes };
-        const canvas = await renderFlattenedCanvas();
+        canvas = await renderFlattenedCanvas();
         const bytes = await canvasToPngBytes(canvas);
         return { bytes };
       } catch {
         return { bytes: tab.bytes };
+      } finally {
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       }
     }, [imgEl, renderFlattenedCanvas, tab.bytes]);
 

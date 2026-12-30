@@ -259,6 +259,22 @@ export interface RenderedPrintSheet {
   landscape: boolean;
 }
 
+export interface RenderedPrintSheetImage {
+  dataUrl: string;
+  widthPt: number;
+  heightPt: number;
+  widthIn: number;
+  heightIn: number;
+  landscape: boolean;
+}
+
+export function releaseRenderedSheets(sheets: RenderedPrintSheet[]): void {
+  for (const s of sheets) {
+    s.canvas.width = 0;
+    s.canvas.height = 0;
+  }
+}
+
 /**
  * Renders 1, 2, or 4 pages onto a single formatted print sheet canvas at the specified DPI.
  */
@@ -339,7 +355,12 @@ export async function renderPrintSheetToCanvas(
     const rendered = await renderSinglePageOffscreen(src, drawW, drawH);
     const dx = cellX + (cellW - drawW) / 2;
     const dy = cellY + (cellH - drawH) / 2;
-    ctx.drawImage(rendered, dx, dy, drawW, drawH);
+    try {
+      ctx.drawImage(rendered, dx, dy, drawW, drawH);
+    } finally {
+      rendered.width = 0;
+      rendered.height = 0;
+    }
 
     if (settings.pagesPerSheet > 1 && settings.sheetBorders) {
       ctx.save();
@@ -363,10 +384,37 @@ export async function renderPrintSheetToCanvas(
 }
 
 /**
+ * Renders a single print sheet to a JPEG data URL and immediately releases the canvas backing store
+ * so large multi-page print jobs keep peak GPU memory to a single sheet.
+ */
+export async function renderPrintSheetToImage(
+  sheetSources: PageRenderSource[],
+  settings: PrintSettings,
+  dpi = 170
+): Promise<RenderedPrintSheetImage> {
+  const sheet = await renderPrintSheetToCanvas(sheetSources, settings, dpi);
+  try {
+    return {
+      dataUrl: sheet.canvas.toDataURL("image/jpeg", 0.94),
+      widthPt: sheet.widthPt,
+      heightPt: sheet.heightPt,
+      widthIn: sheet.widthIn,
+      heightIn: sheet.heightIn,
+      landscape: sheet.landscape,
+    };
+  } finally {
+    sheet.canvas.width = 0;
+    sheet.canvas.height = 0;
+  }
+}
+
+/**
  * Triggers native Windows/WebView2 printing using pre-rendered <img> sheets so every page
  * prints crisply at exact paper dimensions with zero blank-canvas glitches.
  */
-export async function executeSheetPrint(sheets: RenderedPrintSheet[]): Promise<void> {
+export async function executeSheetPrint(
+  sheets: Array<RenderedPrintSheet | RenderedPrintSheetImage>
+): Promise<void> {
   if (sheets.length === 0) return;
 
   // Clean up any prior print nodes
@@ -396,7 +444,16 @@ export async function executeSheetPrint(sheets: RenderedPrintSheet[]): Promise<v
 
     const img = document.createElement("img");
     img.className = "snappy-print-sheet-img";
-    img.src = s.canvas.toDataURL("image/jpeg", 0.94);
+    if ("dataUrl" in s) {
+      img.src = s.dataUrl;
+    } else {
+      try {
+        img.src = s.canvas.toDataURL("image/jpeg", 0.94);
+      } finally {
+        s.canvas.width = 0;
+        s.canvas.height = 0;
+      }
+    }
     imgPromises.push(
       new Promise<void>((resolve) => {
         if (img.complete) {
@@ -440,7 +497,41 @@ export async function executeSheetPrint(sheets: RenderedPrintSheet[]): Promise<v
 export async function savePrintSheetsAsPdfBytes(sheets: RenderedPrintSheet[]): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   for (const s of sheets) {
-    const bytes = await canvasToImageBytes(s.canvas, "image/jpeg", 0.92);
+    let bytes: Uint8Array;
+    try {
+      bytes = await canvasToImageBytes(s.canvas, "image/jpeg", 0.92);
+    } finally {
+      s.canvas.width = 0;
+      s.canvas.height = 0;
+    }
+    const jpg = await doc.embedJpg(bytes);
+    const page = doc.addPage([s.widthPt, s.heightPt]);
+    page.drawImage(jpg, { x: 0, y: 0, width: s.widthPt, height: s.heightPt });
+  }
+  if (doc.getPageCount() === 0) {
+    doc.addPage([612, 792]);
+  }
+  return await doc.save();
+}
+
+/**
+ * Streams print sheets one at a time directly into a PDFDocument, releasing each sheet canvas
+ * immediately after JPEG encoding so peak memory stays at 1 sheet.
+ */
+export async function savePrintSheetsStreamToPdfBytes(
+  sheetCount: number,
+  renderSheetAt: (index: number) => Promise<RenderedPrintSheet>
+): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  for (let i = 0; i < sheetCount; i++) {
+    const s = await renderSheetAt(i);
+    let bytes: Uint8Array;
+    try {
+      bytes = await canvasToImageBytes(s.canvas, "image/jpeg", 0.92);
+    } finally {
+      s.canvas.width = 0;
+      s.canvas.height = 0;
+    }
     const jpg = await doc.embedJpg(bytes);
     const page = doc.addPage([s.widthPt, s.heightPt]);
     page.drawImage(jpg, { x: 0, y: 0, width: s.widthPt, height: s.heightPt });

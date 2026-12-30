@@ -5,8 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::ipc::{InvokeBody, Request, Response};
 
 pub const SUPPORTED_EXTENSIONS: &[&str] = &[
-    "pdf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "gif", "docx", "xlsx", "xls",
-    "csv", "pptx", "txt", "md", "markdown", "rtf", "json", "log",
+    "pdf", "tif", "tiff", "png", "jpg", "jpeg", "webp", "bmp", "gif",
+    "docx", "dotx", "docm", "dotm",
+    "xlsx", "xls", "xlsm", "xlsb", "xltx", "xltm", "csv",
+    "pptx", "ppsx", "potx", "pptm", "ppsm",
+    "eml", "ics", "vcf",
+    "txt", "md", "markdown", "rtf", "json", "log",
 ];
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);

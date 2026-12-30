@@ -30,9 +30,10 @@ import {
   executeSheetPrint,
   loadSavedPrintPrefs,
   renderPrintSheetToCanvas,
+  renderPrintSheetToImage,
   resolvePrintPageIndices,
   savePrintPrefs,
-  savePrintSheetsAsPdfBytes,
+  savePrintSheetsStreamToPdfBytes,
 } from "../utils/printEngine";
 
 interface PrintStudioModalProps {
@@ -82,6 +83,11 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
 
   // Cache baked annotated PDF proxy once if document has annotations/forms/watermarks
   const bakedProxyRef = useRef<{ key: string; proxy: pdfjsLib.PDFDocumentProxy } | null>(null);
+  const bakedProxyPromiseRef = useRef<{
+    key: string;
+    promise: Promise<pdfjsLib.PDFDocumentProxy>;
+  } | null>(null);
+  const isMountedRef = useRef(true);
   const hasStickyNotes = useMemo(
     () => annotations.some((a) => a.kind === "stickyNote"),
     [annotations]
@@ -99,7 +105,10 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
   }, [annotations.length, formValues, watermark.enabled, pageNumbers.enabled]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      bakedProxyPromiseRef.current = null;
       bakedProxyRef.current?.proxy.destroy().catch(() => {});
       bakedProxyRef.current = null;
     };
@@ -134,27 +143,49 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
   ): Promise<PageRenderSource[]> => {
     if (includeAnn && hasOverlays) {
       const cacheKey = includeNotes ? "with-notes" : "no-notes";
-      if (!bakedProxyRef.current || bakedProxyRef.current.key !== cacheKey) {
-        bakedProxyRef.current?.proxy.destroy().catch(() => {});
-        const filteredAnns = includeNotes
-          ? annotations
-          : annotations.filter((a) => a.kind !== "stickyNote");
-        const bakedBytes = await buildEditedPdfBytes(
-          sources,
-          pages,
-          filteredAnns,
-          formValues,
-          true,
-          {},
-          watermark,
-          pageNumbers
-        );
-        const proxy = await pdfjsLib.getDocument({
-          data: bakedBytes.slice(),
-        }).promise;
-        bakedProxyRef.current = { key: cacheKey, proxy };
+      let bakedProxy: pdfjsLib.PDFDocumentProxy;
+      if (bakedProxyRef.current && bakedProxyRef.current.key === cacheKey) {
+        bakedProxy = bakedProxyRef.current.proxy;
+      } else if (bakedProxyPromiseRef.current && bakedProxyPromiseRef.current.key === cacheKey) {
+        bakedProxy = await bakedProxyPromiseRef.current.promise;
+      } else {
+        const loadPromise = (async () => {
+          const filteredAnns = includeNotes
+            ? annotations
+            : annotations.filter((a) => a.kind !== "stickyNote");
+          const bakedBytes = await buildEditedPdfBytes(
+            sources,
+            pages,
+            filteredAnns,
+            formValues,
+            true,
+            {},
+            watermark,
+            pageNumbers
+          );
+          const proxy = await pdfjsLib.getDocument({
+            data: bakedBytes.slice(),
+          }).promise;
+          if (!isMountedRef.current) {
+            proxy.destroy().catch(() => {});
+            throw new Error("Print preview closed");
+          }
+          const prev = bakedProxyRef.current;
+          if (prev && prev.proxy !== proxy) {
+            prev.proxy.destroy().catch(() => {});
+          }
+          bakedProxyRef.current = { key: cacheKey, proxy };
+          return proxy;
+        })();
+        bakedProxyPromiseRef.current = { key: cacheKey, promise: loadPromise };
+        try {
+          bakedProxy = await loadPromise;
+        } finally {
+          if (bakedProxyPromiseRef.current?.promise === loadPromise) {
+            bakedProxyPromiseRef.current = null;
+          }
+        }
       }
-      const bakedProxy = bakedProxyRef.current.proxy;
       return indices.map((idx) => ({
         spec: {
           ...pages[idx],
@@ -188,6 +219,7 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
 
     setPreviewLoading(true);
     const timer = window.setTimeout(async () => {
+      let rendered: Awaited<ReturnType<typeof renderPrintSheetToCanvas>> | null = null;
       try {
         const srcs = await buildRenderSourcesForIndices(
           sheetIndices,
@@ -195,12 +227,16 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
           settings.includeStickyNotes
         );
         if (cancelled) return;
-        const rendered = await renderPrintSheetToCanvas(srcs, settings, 92);
+        rendered = await renderPrintSheetToCanvas(srcs, settings, 92);
         if (cancelled) return;
         setPreviewUrl(rendered.canvas.toDataURL("image/jpeg", 0.88));
       } catch {
         if (!cancelled) setPreviewUrl(null);
       } finally {
+        if (rendered) {
+          rendered.canvas.width = 0;
+          rendered.canvas.height = 0;
+        }
         if (!cancelled) setPreviewLoading(false);
       }
     }, 90);
@@ -231,29 +267,23 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
     });
   };
 
-  const renderAllSheetsForOutput = async (dpi: number) => {
-    const renderedSheets = [];
-    for (let i = 0; i < sheetsPlan.length; i++) {
-      setBusyLabel(`Rendering sheet ${i + 1} of ${sheetsPlan.length}...`);
-      const srcs = await buildRenderSourcesForIndices(
-        sheetsPlan[i],
-        settings.includeAnnotations,
-        settings.includeStickyNotes
-      );
-      const sheet = await renderPrintSheetToCanvas(srcs, settings, dpi);
-      renderedSheets.push(sheet);
-    }
-    return renderedSheets;
-  };
-
   const handlePrintNow = async () => {
     if (sheetsPlan.length === 0 || busy) return;
     setBusy(true);
     try {
       savePrintPrefs(settings);
-      const rendered = await renderAllSheetsForOutput(175);
+      const renderedImages = [];
+      for (let i = 0; i < sheetsPlan.length; i++) {
+        setBusyLabel(`Rendering sheet ${i + 1} of ${sheetsPlan.length}...`);
+        const srcs = await buildRenderSourcesForIndices(
+          sheetsPlan[i],
+          settings.includeAnnotations,
+          settings.includeStickyNotes
+        );
+        renderedImages.push(await renderPrintSheetToImage(srcs, settings, 175));
+      }
       setBusyLabel("Opening Windows Print Dialog...");
-      await executeSheetPrint(rendered);
+      await executeSheetPrint(renderedImages);
       onClose();
     } catch (err) {
       onNotify(`Print preparation failed: ${String(err)}`);
@@ -268,9 +298,15 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
     setBusy(true);
     try {
       savePrintPrefs(settings);
-      const rendered = await renderAllSheetsForOutput(165);
-      setBusyLabel("Building print-ready PDF...");
-      const pdfBytes = await savePrintSheetsAsPdfBytes(rendered);
+      const pdfBytes = await savePrintSheetsStreamToPdfBytes(sheetsPlan.length, async (i) => {
+        setBusyLabel(`Building sheet ${i + 1} of ${sheetsPlan.length}...`);
+        const srcs = await buildRenderSourcesForIndices(
+          sheetsPlan[i],
+          settings.includeAnnotations,
+          settings.includeStickyNotes
+        );
+        return await renderPrintSheetToCanvas(srcs, settings, 165);
+      });
       const base = docTitle.replace(/\.pdf$/i, "");
       const suffix =
         settings.pagesPerSheet > 1
@@ -280,7 +316,7 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
           : "_print";
       onSaveAsNewPdfTab(`${base}${suffix}.pdf`, pdfBytes);
       onNotify(
-        `Created print packet "${base}${suffix}.pdf" (${rendered.length} sheet${rendered.length === 1 ? "" : "s"}).`
+        `Created print packet "${base}${suffix}.pdf" (${sheetsPlan.length} sheet${sheetsPlan.length === 1 ? "" : "s"}).`
       );
       onClose();
     } catch (err) {

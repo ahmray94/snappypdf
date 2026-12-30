@@ -45,19 +45,24 @@ function loadImage(dataUrl: string): Promise<HTMLImageElement> {
 
 // Fast horizontal projection variance deskew detector (-4 deg to +4 deg in 0.5 deg steps)
 function detectSkewAngleDeg(canvas: HTMLCanvasElement): number {
-  const sampleW = Math.min(360, canvas.width);
-  const scale = sampleW / Math.max(1, canvas.width);
-  const sampleH = Math.max(60, Math.round(canvas.height * scale));
+  const scale = Math.min(360 / Math.max(1, canvas.width), 480 / Math.max(1, canvas.height), 1);
+  const sampleW = Math.max(40, Math.round(canvas.width * scale));
+  const sampleH = Math.max(40, Math.round(canvas.height * scale));
 
   const work = document.createElement("canvas");
   work.width = sampleW;
   work.height = sampleH;
-  const wctx = work.getContext("2d")!;
-  wctx.fillStyle = "#ffffff";
-  wctx.fillRect(0, 0, sampleW, sampleH);
-  wctx.drawImage(canvas, 0, 0, sampleW, sampleH);
-
-  const srcData = wctx.getImageData(0, 0, sampleW, sampleH).data;
+  let srcData: Uint8ClampedArray;
+  try {
+    const wctx = work.getContext("2d")!;
+    wctx.fillStyle = "#ffffff";
+    wctx.fillRect(0, 0, sampleW, sampleH);
+    wctx.drawImage(canvas, 0, 0, sampleW, sampleH);
+    srcData = wctx.getImageData(0, 0, sampleW, sampleH).data;
+  } finally {
+    work.width = 0;
+    work.height = 0;
+  }
   const darkPoints: Array<{ x: number; y: number }> = [];
   const step = 2;
   for (let y = 8; y < sampleH - 8; y += step) {
@@ -138,6 +143,8 @@ async function processScannedPageToCanvas(
       sctx.rotate((skewDeg * Math.PI) / 180);
       sctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
       sctx.restore();
+      canvas.width = 0;
+      canvas.height = 0;
       outCanvas = straightened;
     }
   }
@@ -271,8 +278,8 @@ export const ScanModal: React.FC<ScanModalProps> = ({
     if (pages.length === 0 || building || scanning) return;
     setBuilding(true);
     setError(null);
+    const items: Array<{ canvas: HTMLCanvasElement; ocrLines?: OcrLineResult[] }> = [];
     try {
-      const items: Array<{ canvas: HTMLCanvasElement; ocrLines?: OcrLineResult[] }> = [];
       for (let i = 0; i < pages.length; i++) {
         setStatus(
           `Processing page ${i + 1} / ${pages.length}${
@@ -311,6 +318,10 @@ export const ScanModal: React.FC<ScanModalProps> = ({
     } catch (err) {
       setError(`Could not build PDF: ${String(err)}`);
     } finally {
+      for (const it of items) {
+        it.canvas.width = 0;
+        it.canvas.height = 0;
+      }
       setBuilding(false);
       setStatus("");
     }

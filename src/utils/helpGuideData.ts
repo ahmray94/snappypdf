@@ -1,4 +1,4 @@
-export const HELP_GUIDE_VERSION = "1.3.1";
+export const HELP_GUIDE_VERSION = "1.4.2";
 
 export type HelpCategoryId =
   | "merge"
@@ -335,6 +335,51 @@ export const HELP_CARDS: HelpFeatureCard[] = [
     ],
   },
   {
+    id: "pdf-crop-deskew-resize",
+    category: "pdf",
+    title: "PDF Page Crop, Auto-Deskew & Uniform Page Size",
+    badge: "New in v1.4",
+    accent: "#0d9488",
+    iconName: "layers",
+    summary:
+      "Open Tools → Crop, Deskew & Resize Pages to trim margins, straighten crooked scans, or normalize mixed merged PDFs onto uniform Letter, Legal, or A4.",
+    flowSteps: ["Open Tools → Crop, Deskew & Resize", "Adjust live preview or Auto-Detect Tilt", "Choose scope (All / Odd / Even / Range)", "Save cleanly to new tab"],
+    bullets: [
+      {
+        label: "Lossless Vector Crop",
+        detail: "Includes quick presets (5% Margins, 4×6 Shipping Label, Top Half, Bottom Half) with live shaded mask preview.",
+      },
+      {
+        label: "Uniform Page Size Normalizer",
+        detail: "Standardize receipts, scans, and mixed Letter/A4 packets onto one consistent paper size before printing — preserving landscape pages.",
+      },
+      {
+        label: "Auto-Deskew & Scan Cleanup",
+        detail: "Auto-detects tilted scanned pages, straightens them, and whitens dingy gray scanner backgrounds.",
+      },
+    ],
+  },
+  {
+    id: "signature-vault-finder",
+    category: "pdf",
+    title: "Signature & Initials Vault + Find Signature Lines",
+    badge: "New in v1.4",
+    accent: "#7c3aed",
+    iconName: "pen",
+    summary:
+      "Store up to 12 reusable signatures & initials permanently (Draw, Type with 3 styles, or Upload PNG/JPG) and jump straight to every signature line in long contracts.",
+    bullets: [
+      {
+        label: "Multi-Signature & Initials Vault",
+        detail: "Save Full Signature, Initials, Manager Sign-Off, and optional date-stamped typed signatures right inside the Signature modal.",
+      },
+      {
+        label: "Find Signature Lines",
+        detail: "Open Tools → Find Signature Lines to scan every page for 'Signature:', 'Sign Here', or 'Initials' and jump straight to each line.",
+      },
+    ],
+  },
+  {
     id: "organize-sign-protect",
     category: "pdf",
     title: "Organize Pages, Sign, Compress & Protect",
@@ -446,11 +491,26 @@ export const HELP_CARDS: HelpFeatureCard[] = [
   {
     id: "word-editor",
     category: "office",
-    title: "Word (.docx) Rich Editor",
+    title: "Word (.docx) Rich Editor, Form Builder & Auto-Complete Forms",
+    badge: "Updated in v1.4",
     accent: "#2563eb",
     iconName: "word",
     summary:
-      "Open, edit, and create .docx files with headings, fonts, colors, tables, embedded images (Ctrl+V paste), page breaks, Find & Replace, and 1-click PDF export.",
+      "Edit .docx files with headings, fonts, line spacing, tables, images (Ctrl+V), Find & Replace, and build fillable office forms in seconds.",
+    bullets: [
+      {
+        label: "Easy Word Form Builder (Forms menu)",
+        detail: "Insert labeled fields, 2-column form grids, clickable ☐ checkboxes, Yes/No choices, Date lines, Signature blocks, section banners, and callouts.",
+      },
+      {
+        label: "6 Built-In Auto-Complete Word Forms",
+        detail: "Client Intake, PTO Request, Purchase Order, Incident Report, Work Order, and Mutual NDA — ready in 1 click from Word's Forms menu or Templates.",
+      },
+      {
+        label: "One-Click Auto-Fill & Interactive ☐",
+        detail: "Click Auto-Fill in the Word toolbar to populate your saved Office Profile details, and click any ☐ checkbox to toggle ☑ right inside the doc.",
+      },
+    ],
   },
   {
     id: "excel-editor",
@@ -478,6 +538,30 @@ export const HELP_CARDS: HelpFeatureCard[] = [
     iconName: "tiff",
     summary:
       "Open multi-page CCITT G3/G4 faxes and PNG/JPG/WebP images. Fix stretched fax aspect ratios, despeckle noise, deskew, clean B&W, annotate, and convert to PDF.",
+  },
+  {
+    id: "outlook-office-variants",
+    category: "office",
+    title: "Outlook Emails (.eml), Invites (.ics), Contacts (.vcf) & More Office Variants",
+    badge: "New in v1.4.1",
+    accent: "#0284c7",
+    iconName: "notes",
+    summary:
+      "Open saved emails, calendar invites, contact cards, templates, and macro-enabled Office files without installing Microsoft Office or Outlook.",
+    bullets: [
+      {
+        label: "Outlook Viewer (.eml, .ics, .vcf)",
+        detail: "Reads formatted HTML or plain-text emails with attachments (open attached PDFs/Word/Excel straight in SnappyPDF or save them), .ics calendar invites, and .vcf contact cards.",
+      },
+      {
+        label: "More Word, Excel & PowerPoint Formats",
+        detail: "Now opens .dotx/.docm/.dotm (Word), .xlsm/.xlsb/.xltx/.xltm (Excel), and .ppsx/.potx/.pptm/.ppsm (PowerPoint) safely — without running macros or overwriting original templates.",
+      },
+      {
+        label: "Convert & Combine Anywhere",
+        detail: "Works in Drag-and-Drop Merge, Batch Convert, and Windows Explorer Right-Click → Convert / Combine to PDF.",
+      },
+    ],
   },
   {
     id: "notes-markdown",

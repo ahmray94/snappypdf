@@ -37,6 +37,7 @@ export function rtfToPlainText(rtf: string): string {
   let skip = false;
   let i = 0;
   const len = rtf.length;
+  const wordRe = /([a-zA-Z]+)(-?\d+)? ?/y;
 
   while (i < len) {
     const ch = rtf[i];
@@ -105,8 +106,9 @@ export function rtfToPlainText(rtf: string): string {
         continue;
       }
 
-      // Control word
-      const wordMatch = rtf.slice(i).match(/^([a-zA-Z]+)(-?\d+)? ?/);
+      // Control word (sticky regex avoids O(N^2) substring slicing on large RTF files)
+      wordRe.lastIndex = i;
+      const wordMatch = wordRe.exec(rtf);
       if (wordMatch) {
         const word = wordMatch[1];
         const param = wordMatch[2] !== undefined ? parseInt(wordMatch[2], 10) : undefined;
@@ -347,6 +349,10 @@ export function markdownToHtml(md: string): string {
       lines[i].trim() &&
       !/^(#{1,6}\s|>\s?|```|[-*+]\s|\d+\.\s|(\*{3,}|-{3,}|_{3,})\s*$)/.test(lines[i])
     ) {
+      pLines.push(renderInlineMarkdown(lines[i]));
+      i++;
+    }
+    if (pLines.length === 0) {
       pLines.push(renderInlineMarkdown(lines[i]));
       i++;
     }

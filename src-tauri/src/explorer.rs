@@ -495,7 +495,7 @@ pub async fn set_explorer_menu_installed(enabled: bool) -> Result<bool, String> 
                 .map_err(|e| format!("Could not resolve SnappyPDF executable path: {}", e))?;
             let exe_str = exe.to_string_lossy().to_string();
             let icon_val = format!("{},0", exe_str);
-            let applies_to = ".pdf OR .tif OR .tiff OR .png OR .jpg OR .jpeg OR .webp OR .bmp OR .gif OR .docx OR .xlsx OR .xls OR .csv OR .pptx OR .txt OR .md OR .rtf";
+            let applies_to = ".pdf OR .tif OR .tiff OR .png OR .jpg OR .jpeg OR .webp OR .bmp OR .gif OR .docx OR .dotx OR .docm OR .dotm OR .xlsx OR .xls OR .xlsm OR .xlsb OR .xltx OR .xltm OR .csv OR .pptx OR .ppsx OR .potx OR .pptm OR .ppsm OR .eml OR .ics OR .vcf OR .txt OR .md OR .rtf";
 
             reg_set_sz_hkcu(base_key, Some("MUIVerb"), "SnappyPDF")?;
             reg_set_sz_hkcu(base_key, Some("Icon"), &icon_val)?;

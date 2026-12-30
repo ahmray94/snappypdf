@@ -651,7 +651,7 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
     const handleExportPdf = useCallback(async () => {
       if (!pres) return;
       try {
-        const base = tab.title.replace(/\.pptx$/i, "");
+        const base = tab.title.replace(/\.(pptx|ppsx|potx|pptm|ppsm)$/i, "");
         const pdfBytes = await pptxSlidesToPdfBytes(pres);
         onOpenNewPdfTab(`${base}.pdf`, pdfBytes);
         onNotify(`Converted ${pres.slides.length} slide(s) to PDF in a new tab!`);

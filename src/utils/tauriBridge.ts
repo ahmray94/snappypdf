@@ -46,9 +46,10 @@ export function detectDocKind(filename: string): DocKind | null {
   if (ext === "pdf") return "pdf";
   if (ext === "tif" || ext === "tiff") return "tiff";
   if (["png", "jpg", "jpeg", "webp", "bmp", "gif"].includes(ext)) return "image";
-  if (ext === "docx") return "docx";
-  if (["xlsx", "xls", "csv"].includes(ext)) return "xlsx";
-  if (ext === "pptx") return "pptx";
+  if (["docx", "dotx", "docm", "dotm"].includes(ext)) return "docx";
+  if (["xlsx", "xls", "xlsm", "xlsb", "xltx", "xltm", "csv"].includes(ext)) return "xlsx";
+  if (["pptx", "ppsx", "potx", "pptm", "ppsm"].includes(ext)) return "pptx";
+  if (["eml", "ics", "vcf"].includes(ext)) return "outlook";
   if (TEXT_EXTENSIONS.includes(ext)) return "text";
   return null;
 }
@@ -105,10 +106,24 @@ export async function pickOpenFiles(
               "tif",
               "tiff",
               "docx",
+              "dotx",
+              "docm",
+              "dotm",
               "xlsx",
               "xls",
+              "xlsm",
+              "xlsb",
+              "xltx",
+              "xltm",
               "csv",
               "pptx",
+              "ppsx",
+              "potx",
+              "pptm",
+              "ppsm",
+              "eml",
+              "ics",
+              "vcf",
               "txt",
               "md",
               "markdown",
@@ -125,9 +140,10 @@ export async function pickOpenFiles(
           },
           { name: "PDF Documents", extensions: ["pdf"] },
           { name: "TIFF & Fax Files", extensions: ["tif", "tiff"] },
-          { name: "Word Documents", extensions: ["docx"] },
-          { name: "Excel & CSV", extensions: ["xlsx", "xls", "csv"] },
-          { name: "PowerPoint Presentations", extensions: ["pptx"] },
+          { name: "Word Documents", extensions: ["docx", "dotx", "docm", "dotm"] },
+          { name: "Excel & CSV", extensions: ["xlsx", "xls", "xlsm", "xlsb", "xltx", "xltm", "csv"] },
+          { name: "PowerPoint Presentations", extensions: ["pptx", "ppsx", "potx", "pptm", "ppsm"] },
+          { name: "Outlook Email, Calendar & Contacts", extensions: ["eml", "ics", "vcf"] },
           { name: "Text, Markdown & RTF", extensions: TEXT_EXTENSIONS },
           { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] },
         ];

@@ -145,10 +145,25 @@ function evaluateFormulaExpr(
       const a = parseCellRef(parts[0]);
       const b = parseCellRef(parts[1]);
       if (!a || !b) return [];
+      const sheetMaxR = Math.max(0, sheet.rows.length - 1);
+      let sheetMaxC = 0;
+      for (let i = 0; i < sheet.rows.length; i++) {
+        const len = sheet.rows[i]?.length ?? 0;
+        if (len - 1 > sheetMaxC) sheetMaxC = len - 1;
+      }
+      const r0 = Math.max(0, Math.min(a.r, b.r));
+      const r1 = Math.min(Math.max(a.r, b.r), sheetMaxR);
+      const c0 = Math.max(0, Math.min(a.c, b.c));
+      const c1 = Math.min(Math.max(a.c, b.c), sheetMaxC);
+      if (r0 > r1 || c0 > c1) return [];
+      const MAX_RANGE_CELLS = 50000;
       const vals: string[] = [];
-      for (let rr = Math.min(a.r, b.r); rr <= Math.max(a.r, b.r); rr++) {
-        for (let cc = Math.min(a.c, b.c); cc <= Math.max(a.c, b.c); cc++) {
+      let count = 0;
+      outer: for (let rr = r0; rr <= r1; rr++) {
+        for (let cc = c0; cc <= c1; cc++) {
           vals.push(getCellRawEval(rr, cc));
+          count++;
+          if (count >= MAX_RANGE_CELLS) break outer;
         }
       }
       return vals;
@@ -228,11 +243,21 @@ function evaluateFormulaExpr(
       }
       if (fn === "MIN") {
         const nums = rawArgs.flatMap((a) => expandRangeNums(a));
-        return nums.length ? String(Math.min(...nums)) : "0";
+        if (!nums.length) return "0";
+        let minVal = nums[0];
+        for (let i = 1; i < nums.length; i++) {
+          if (nums[i] < minVal) minVal = nums[i];
+        }
+        return String(minVal);
       }
       if (fn === "MAX") {
         const nums = rawArgs.flatMap((a) => expandRangeNums(a));
-        return nums.length ? String(Math.max(...nums)) : "0";
+        if (!nums.length) return "0";
+        let maxVal = nums[0];
+        for (let i = 1; i < nums.length; i++) {
+          if (nums[i] > maxVal) maxVal = nums[i];
+        }
+        return String(maxVal);
       }
       if (fn === "COUNT") {
         const nums = rawArgs.flatMap((a) => expandRangeNums(a));

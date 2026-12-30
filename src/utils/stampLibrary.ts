@@ -141,11 +141,16 @@ export async function resizeImageToStampDataUrl(
     const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
-    canvas.getContext("2d")!.drawImage(img, 0, 0, w, h);
-    return {
-      dataUrl: canvas.toDataURL("image/png"),
-      aspectRatio: w / Math.max(1, h),
-    };
+    try {
+      canvas.getContext("2d")!.drawImage(img, 0, 0, w, h);
+      return {
+        dataUrl: canvas.toDataURL("image/png"),
+        aspectRatio: w / Math.max(1, h),
+      };
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   } finally {
     URL.revokeObjectURL(url);
   }

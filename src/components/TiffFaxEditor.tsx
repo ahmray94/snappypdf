@@ -736,11 +736,16 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
       async (entry: TiffPageEntry): Promise<HTMLCanvasElement> => {
         const eff = getEffectivePageDims(entry.source, entry.settings);
         const base = document.createElement("canvas");
-        renderFaxPageToCanvas(entry.source, entry.settings, base, eff.width, eff.height);
-        const fitBase = Math.min(1, 780 / Math.max(eff.width, 1));
-        const dispW = Math.max(40, Math.round(eff.width * fitBase * scale));
-        const pageAnns = annotations.filter((a) => a.pageId === entry.id);
-        return await burnAnnotationsOntoCanvas(base, pageAnns, dispW, scale);
+        try {
+          renderFaxPageToCanvas(entry.source, entry.settings, base, eff.width, eff.height);
+          const fitBase = Math.min(1, 780 / Math.max(eff.width, 1));
+          const dispW = Math.max(40, Math.round(eff.width * fitBase * scale));
+          const pageAnns = annotations.filter((a) => a.pageId === entry.id);
+          return await burnAnnotationsOntoCanvas(base, pageAnns, dispW, scale);
+        } finally {
+          base.width = 0;
+          base.height = 0;
+        }
       },
       [annotations, scale]
     );
@@ -755,27 +760,32 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
       if (!entry) return;
       pushHistory();
       const full = await renderFullPageCanvas(entry);
-      const sx = Math.round(cropRect.x * full.width);
-      const sy = Math.round(cropRect.y * full.height);
-      const sw = Math.max(10, Math.round(cropRect.w * full.width));
-      const sh = Math.max(10, Math.round(cropRect.h * full.height));
-      const cropped = document.createElement("canvas");
-      cropped.width = sw;
-      cropped.height = sh;
-      cropped.getContext("2d")!.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
-
-      const newSource: DecodedTiffPage = {
-        ...entry.source,
-        width: sw,
-        height: sh,
-        isFaxNonSquare: false,
-        canvas: cropped,
-      };
-      setPages((prev) =>
-        prev.map((p) =>
-          p.id === cropPageId ? { ...p, source: newSource, settings: { ...DEFAULT_FAX_SETTINGS } } : p
-        )
-      );
+      let cropped: HTMLCanvasElement;
+      try {
+        const sx = Math.round(cropRect.x * full.width);
+        const sy = Math.round(cropRect.y * full.height);
+        const sw = Math.max(10, Math.round(cropRect.w * full.width));
+        const sh = Math.max(10, Math.round(cropRect.h * full.height));
+        cropped = document.createElement("canvas");
+        cropped.width = sw;
+        cropped.height = sh;
+        cropped.getContext("2d")!.drawImage(full, sx, sy, sw, sh, 0, 0, sw, sh);
+        const newSource: DecodedTiffPage = {
+          ...entry.source,
+          width: sw,
+          height: sh,
+          isFaxNonSquare: false,
+          canvas: cropped,
+        };
+        setPages((prev) =>
+          prev.map((p) =>
+            p.id === cropPageId ? { ...p, source: newSource, settings: { ...DEFAULT_FAX_SETTINGS } } : p
+          )
+        );
+      } finally {
+        full.width = 0;
+        full.height = 0;
+      }
       setAnnotations((prev) => prev.filter((a) => a.pageId !== cropPageId));
       setCropPageId(null);
       setCropRect(null);
@@ -793,11 +803,18 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
             if (!targetPath) return;
           }
           const canvases: HTMLCanvasElement[] = [];
-          for (const p of pages) {
-            canvases.push(await renderFullPageCanvas(p));
+          try {
+            for (const p of pages) {
+              canvases.push(await renderFullPageCanvas(p));
+            }
+            const bytes = encodeMultiPageTiff(canvases, mode, 200);
+            await writeFileBytes(targetPath, bytes);
+          } finally {
+            for (const c of canvases) {
+              c.width = 0;
+              c.height = 0;
+            }
           }
-          const bytes = encodeMultiPageTiff(canvases, mode, 200);
-          await writeFileBytes(targetPath, bytes);
           const newTitle = targetPath.split(/[/\\]/).pop() || tab.title;
           onUpdateTabMeta({ path: targetPath, title: newTitle, dirty: false });
           onNotify(`Saved ${newTitle} (${pages.length} page${pages.length > 1 ? "s" : ""}, ${mode === "bw" ? "1-bit B&W Fax" : "Color"})`);
@@ -815,21 +832,26 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
         const targetPath = await pickSaveFile(`${base}_page_${activeIdx + 1}.png`, ["png", "jpg"], "Image");
         if (!targetPath) return;
         const canvas = await renderFullPageCanvas(activeEntry);
-        const isJpg = getExtension(targetPath) === "jpg";
-        const blob = await new Promise<Blob | null>((res) =>
-          canvas.toBlob(res, isJpg ? "image/jpeg" : "image/png", 0.94)
-        );
-        if (!blob) return;
-        await writeFileBytes(targetPath, new Uint8Array(await blob.arrayBuffer()));
-        onNotify(`Exported page ${activeIdx + 1} image.`);
+        try {
+          const isJpg = getExtension(targetPath) === "jpg";
+          const blob = await new Promise<Blob | null>((res) =>
+            canvas.toBlob(res, isJpg ? "image/jpeg" : "image/png", 0.94)
+          );
+          if (!blob) return;
+          await writeFileBytes(targetPath, new Uint8Array(await blob.arrayBuffer()));
+          onNotify(`Exported page ${activeIdx + 1} image.`);
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
       } catch (err) {
         onNotify(`Export failed: ${String(err)}`);
       }
     };
 
     const handleExportPdf = useCallback(async () => {
+      const items: Array<{ canvas: HTMLCanvasElement; ocrLines?: OcrLineResult[] }> = [];
       try {
-        const items: Array<{ canvas: HTMLCanvasElement; ocrLines?: OcrLineResult[] }> = [];
         for (const p of pages) {
           items.push({
             canvas: await renderFullPageCanvas(p),
@@ -849,6 +871,11 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
         );
       } catch (err) {
         onNotify(`PDF conversion failed: ${String(err)}`);
+      } finally {
+        for (const it of items) {
+          it.canvas.width = 0;
+          it.canvas.height = 0;
+        }
       }
     }, [pages, renderFullPageCanvas, ocrLinesByPage, tab.title, onOpenNewPdfTab, onNotify]);
 
@@ -863,15 +890,20 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
 
         for (const entry of targets) {
           const canvas = await renderFullPageCanvas(entry);
-          const pngBytes = await canvasToPngBytes(canvas);
-          const res = await runOcrOnPngBytes(pngBytes);
-          nextLines[entry.id] = res.lines;
-          totalLines += res.lines.length;
-          if (targets.length > 1) {
-            const num = pages.findIndex((p) => p.id === entry.id) + 1;
-            texts.push(`--- Page ${num} ---\n${res.text}`);
-          } else {
-            texts.push(res.text);
+          try {
+            const pngBytes = await canvasToPngBytes(canvas);
+            const res = await runOcrOnPngBytes(pngBytes);
+            nextLines[entry.id] = res.lines;
+            totalLines += res.lines.length;
+            if (targets.length > 1) {
+              const num = pages.findIndex((p) => p.id === entry.id) + 1;
+              texts.push(`--- Page ${num} ---\n${res.text}`);
+            } else {
+              texts.push(res.text);
+            }
+          } finally {
+            canvas.width = 0;
+            canvas.height = 0;
           }
         }
 
@@ -923,13 +955,20 @@ export const TiffFaxEditor = forwardRef<EditorHandle, TiffFaxEditorProps>(
           : [];
       if (targets.length === 0) return;
       const items: Array<{ canvas: HTMLCanvasElement; ocrLines?: OcrLineResult[] }> = [];
-      for (const p of targets) {
-        items.push({ canvas: await renderFullPageCanvas(p), ocrLines: ocrLinesByPage[p.id] });
+      try {
+        for (const p of targets) {
+          items.push({ canvas: await renderFullPageCanvas(p), ocrLines: ocrLinesByPage[p.id] });
+        }
+        const bytes = await canvasesWithOcrToSearchablePdfBytes(items);
+        const base = tab.title.replace(/\.[^.]+$/, "");
+        onOpenNewPdfTab(`${base}_${targets.length}_pages.pdf`, bytes);
+        onNotify(`Extracted ${targets.length} page(s) to a new PDF tab.`);
+      } finally {
+        for (const it of items) {
+          it.canvas.width = 0;
+          it.canvas.height = 0;
+        }
       }
-      const bytes = await canvasesWithOcrToSearchablePdfBytes(items);
-      const base = tab.title.replace(/\.[^.]+$/, "");
-      onOpenNewPdfTab(`${base}_${targets.length}_pages.pdf`, bytes);
-      onNotify(`Extracted ${targets.length} page(s) to a new PDF tab.`);
     };
 
     const fitWidth = () => {

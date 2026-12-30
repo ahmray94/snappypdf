@@ -75,6 +75,14 @@ function cloneSheets(sheets: SheetData[]): SheetData[] {
   }));
 }
 
+function maxUndoForSheets(sheets: SheetData[]): number {
+  let totalCells = 0;
+  for (const sh of sheets) {
+    totalCells += sh.rows.length * (sh.rows[0]?.length || 0);
+  }
+  return totalCells > 15000 ? 8 : 30;
+}
+
 export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
   ({ tab, onMarkDirty, onUpdateTabMeta, onOpenNewPdfTab, onNotify }, ref) => {
     const [sheets, setSheets] = useState<SheetData[]>(() => {
@@ -119,9 +127,31 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
     const [searchMatches, setSearchMatches] = useState<CellPos[]>([]);
     const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
-    // Column resize drag state
+    // Column resize drag state & row virtualization viewport tracking
     const resizeRef = useRef<{ col: number; startX: number; startW: number } | null>(null);
     const gridWrapRef = useRef<HTMLDivElement>(null);
+    const scrollRafRef = useRef<number | null>(null);
+    const [gridScrollTop, setGridScrollTop] = useState(0);
+    const [gridViewportHeight, setGridViewportHeight] = useState(640);
+
+    useEffect(() => {
+      const el = gridWrapRef.current;
+      if (!el) return;
+      setGridViewportHeight(el.clientHeight || 640);
+      if (typeof ResizeObserver === "undefined") return;
+      const ro = new ResizeObserver((entries) => {
+        const h = entries[0]?.contentRect.height;
+        if (h && h > 0) setGridViewportHeight(h);
+      });
+      ro.observe(el);
+      return () => {
+        ro.disconnect();
+        if (scrollRafRef.current !== null) {
+          window.cancelAnimationFrame(scrollRafRef.current);
+          scrollRafRef.current = null;
+        }
+      };
+    }, []);
 
     useEffect(() => {
       if (activeSheetIdx >= sheets.length) {
@@ -187,7 +217,11 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
       (updater: (prev: SheetData[]) => SheetData[], recordUndo = true) => {
         setSheets((prev) => {
           if (recordUndo) {
-            undoStackRef.current = [...undoStackRef.current.slice(-29), cloneSheets(prev)];
+            const cap = maxUndoForSheets(prev);
+            undoStackRef.current = [
+              ...undoStackRef.current.slice(-(cap - 1)),
+              cloneSheets(prev),
+            ];
             redoStackRef.current = [];
             setCanUndo(true);
             setCanRedo(false);
@@ -200,7 +234,11 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
     );
 
     const pushUndoSnapshot = useCallback(() => {
-      undoStackRef.current = [...undoStackRef.current.slice(-59), cloneSheets(sheets)];
+      const cap = maxUndoForSheets(sheets);
+      undoStackRef.current = [
+        ...undoStackRef.current.slice(-(cap - 1)),
+        cloneSheets(sheets),
+      ];
       redoStackRef.current = [];
       setCanUndo(true);
       setCanRedo(false);
@@ -210,7 +248,8 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
       if (undoStackRef.current.length === 0) return;
       const previous = undoStackRef.current.pop()!;
       setSheets((cur) => {
-        redoStackRef.current.push(cloneSheets(cur));
+        const cap = maxUndoForSheets(cur);
+        redoStackRef.current = [...redoStackRef.current.slice(-(cap - 1)), cloneSheets(cur)];
         return previous;
       });
       setCanUndo(undoStackRef.current.length > 0);
@@ -222,7 +261,8 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
       if (redoStackRef.current.length === 0) return;
       const next = redoStackRef.current.pop()!;
       setSheets((cur) => {
-        undoStackRef.current.push(cloneSheets(cur));
+        const cap = maxUndoForSheets(cur);
+        undoStackRef.current = [...undoStackRef.current.slice(-(cap - 1)), cloneSheets(cur)];
         return next;
       });
       setCanUndo(true);
@@ -716,8 +756,13 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
       async (saveAs = false) => {
         try {
           let targetPath = saveAs ? null : tab.path;
+          // Force Save As .xlsx when opened from .xlsm/.xlsb/.xltx/.xltm/.xls so templates & macros are never overwritten
+          if (targetPath && !/\.(xlsx|csv)$/i.test(targetPath)) {
+            targetPath = null;
+          }
           if (!targetPath) {
-            const defName = /\.(xlsx|csv)$/i.test(tab.title) ? tab.title : `${tab.title}.xlsx`;
+            const stem = tab.title.replace(/\.(xlsx|xls|xlsm|xlsb|xltx|xltm|csv)$/i, "");
+            const defName = /\.csv$/i.test(tab.title) ? `${stem}.csv` : `${stem}.xlsx`;
             targetPath = await pickSaveFile(defName, ["xlsx", "csv"], "Spreadsheet");
             if (!targetPath) return;
           }
@@ -736,7 +781,7 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
 
     const handleExportPdf = useCallback(async () => {
       try {
-        const base = tab.title.replace(/\.(xlsx|xls|csv)$/i, "");
+        const base = tab.title.replace(/\.(xlsx|xls|xlsm|xlsb|xltx|xltm|csv)$/i, "");
         const pdfBytes = await sheetsToPdfBytes(sheets, base, evaluateAndFormatSheetCell);
         onOpenNewPdfTab(`${base}.pdf`, pdfBytes);
         onNotify("Converted spreadsheet to PDF in a new tab!");
@@ -758,6 +803,207 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
     );
 
     const filterLower = filterText.trim().toLowerCase();
+    const rowHeight =
+      typeof document !== "undefined" &&
+      document.documentElement.getAttribute("data-density") === "compact"
+        ? 22
+        : 26;
+
+    const visibleRowIndices = useMemo(() => {
+      if (!filterLower) {
+        const all = new Array<number>(currentSheet.rows.length);
+        for (let i = 0; i < all.length; i++) all[i] = i;
+        return all;
+      }
+      const out: number[] = [];
+      for (let r = 0; r < currentSheet.rows.length; r++) {
+        if (r === 0 || currentSheet.rows[r].some((v) => v.toLowerCase().includes(filterLower))) {
+          out.push(r);
+        }
+      }
+      return out;
+    }, [currentSheet.rows, filterLower]);
+
+    const shouldVirtualize = visibleRowIndices.length > 250;
+    const pinnedRowIdx =
+      shouldVirtualize && currentSheet.freezeHeader && visibleRowIndices[0] === 0 ? 0 : null;
+    const bodyRowIndices =
+      pinnedRowIdx !== null ? visibleRowIndices.slice(1) : visibleRowIndices;
+
+    const { virtStart, virtEnd, topSpacerH, bottomSpacerH } = useMemo(() => {
+      if (!shouldVirtualize) {
+        return {
+          virtStart: 0,
+          virtEnd: bodyRowIndices.length,
+          topSpacerH: 0,
+          bottomSpacerH: 0,
+        };
+      }
+      const overscan = 25;
+      const start = Math.max(0, Math.floor(gridScrollTop / rowHeight) - overscan);
+      const end = Math.min(
+        bodyRowIndices.length,
+        Math.ceil((gridScrollTop + gridViewportHeight) / rowHeight) + overscan
+      );
+      return {
+        virtStart: start,
+        virtEnd: end,
+        topSpacerH: start * rowHeight,
+        bottomSpacerH: Math.max(0, (bodyRowIndices.length - end) * rowHeight),
+      };
+    }, [shouldVirtualize, bodyRowIndices.length, gridScrollTop, gridViewportHeight, rowHeight]);
+
+    const renderedBodyIndices = shouldVirtualize
+      ? bodyRowIndices.slice(virtStart, virtEnd)
+      : bodyRowIndices;
+
+    const ensureRowVisible = useCallback(
+      (targetRow: number) => {
+        if (!shouldVirtualize) return;
+        const wrap = gridWrapRef.current;
+        if (!wrap) return;
+        const pos = bodyRowIndices.indexOf(targetRow);
+        if (pos < 0) return;
+        const rowTop = pos * rowHeight;
+        const rowBottom = rowTop + rowHeight;
+        const visibleTop = wrap.scrollTop;
+        const visibleBottom = visibleTop + (wrap.clientHeight || gridViewportHeight) - rowHeight * 2;
+        if (rowTop < visibleTop) {
+          wrap.scrollTop = Math.max(0, rowTop);
+        } else if (rowBottom > visibleBottom) {
+          wrap.scrollTop = Math.max(0, rowBottom - (wrap.clientHeight || gridViewportHeight) + rowHeight * 3);
+        }
+      },
+      [shouldVirtualize, bodyRowIndices, rowHeight, gridViewportHeight]
+    );
+
+    const handleGridScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+      const nextTop = e.currentTarget.scrollTop;
+      if (scrollRafRef.current !== null) return;
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        setGridScrollTop(nextTop);
+      });
+    }, []);
+
+    useEffect(() => {
+      ensureRowVisible(selStart.r);
+    }, [selStart.r, ensureRowVisible]);
+
+    const renderGridRow = (r: number) => {
+      const row = currentSheet.rows[r];
+      if (!row) return null;
+      const isFrozenRow = Boolean(currentSheet.freezeHeader && r === 0);
+      return (
+        <tr key={r} className={isFrozenRow ? "excel-frozen-row" : undefined}>
+          <th
+            className="row-hdr"
+            style={{
+              background: r >= minR && r <= maxR ? "var(--accent-soft)" : undefined,
+              color: r >= minR && r <= maxR ? "var(--accent)" : undefined,
+            }}
+          >
+            {r + 1}
+          </th>
+          {row.map((rawVal, c) => {
+            const isAnchor = selStart.r === r && selStart.c === c;
+            const inRange = r >= minR && r <= maxR && c >= minC && c <= maxC;
+            const isEdit = editingCell?.r === r && editingCell?.c === c;
+            const cellStyle = currentSheet.styles?.[`${r}:${c}`];
+            const rawEvaluated = evaluatedGrid[r]?.[c] ?? rawVal;
+            const displayVal = formatCellDisplay(rawEvaluated, cellStyle?.numFormat);
+            const isNumeric = rawEvaluated !== "" && !isNaN(Number(rawEvaluated));
+            const justify =
+              cellStyle?.align === "center"
+                ? "center"
+                : cellStyle?.align === "right"
+                ? "flex-end"
+                : cellStyle?.align === "left"
+                ? "flex-start"
+                : isNumeric
+                ? "flex-end"
+                : "flex-start";
+
+            return (
+              <td
+                key={c}
+                className={`${isAnchor ? "selected" : ""} ${inRange && !isAnchor ? "in-range" : ""}`}
+                style={{
+                  width: colWidths[c],
+                  minWidth: colWidths[c],
+                  background: cellStyle?.bg || (isFrozenRow ? "var(--bg-subtle)" : undefined),
+                }}
+                onMouseDown={(e) => {
+                  if (editingCell && (editingCell.r !== r || editingCell.c !== c)) {
+                    setEditingCell(null);
+                  }
+                  if (e.shiftKey) {
+                    setSelEnd({ r, c });
+                  } else {
+                    setSelStart({ r, c });
+                    setSelEnd({ r, c });
+                    setIsDraggingSel(true);
+                  }
+                }}
+                onMouseEnter={() => {
+                  if (isDraggingSel) {
+                    setSelEnd({ r, c });
+                  }
+                }}
+                onDoubleClick={() => {
+                  pushUndoSnapshot();
+                  setSelStart({ r, c });
+                  setSelEnd({ r, c });
+                  setEditingCell({ r, c });
+                }}
+              >
+                {isEdit ? (
+                  <input
+                    autoFocus
+                    className="excel-cell-input"
+                    value={rawVal}
+                    onChange={(e) => setCellValue(r, c, e.target.value, false)}
+                    onBlur={() => setEditingCell(null)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        setEditingCell(null);
+                        const next = { r: Math.min(rowCount - 1, r + 1), c };
+                        setSelStart(next);
+                        setSelEnd(next);
+                        gridWrapRef.current?.focus();
+                      } else if (e.key === "Tab") {
+                        e.preventDefault();
+                        setEditingCell(null);
+                        const next = { r, c: Math.min(colCount - 1, c + (e.shiftKey ? -1 : 1)) };
+                        setSelStart(next);
+                        setSelEnd(next);
+                        gridWrapRef.current?.focus();
+                      } else if (e.key === "Escape") {
+                        setEditingCell(null);
+                        gridWrapRef.current?.focus();
+                      }
+                    }}
+                  />
+                ) : (
+                  <div
+                    className="excel-cell-display"
+                    style={{
+                      fontWeight: cellStyle?.bold !== undefined ? (cellStyle.bold ? 700 : 400) : r === 0 ? 600 : 400,
+                      fontStyle: cellStyle?.italic ? "italic" : "normal",
+                      color: cellStyle?.color || undefined,
+                      justifyContent: justify,
+                    }}
+                    title={rawVal}
+                  >
+                    {displayVal}
+                  </div>
+                )}
+              </td>
+            );
+          })}
+        </tr>
+      );
+    };
 
     return (
       <div className="editor-shell">
@@ -1017,6 +1263,7 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
           tabIndex={0}
           onKeyDown={handleGridKeyDown}
           onPaste={handleGridPaste}
+          onScroll={handleGridScroll}
           style={{ outline: "none" }}
         >
           <table className="excel-table">
@@ -1059,122 +1306,18 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
               </tr>
             </thead>
             <tbody>
-              {currentSheet.rows.map((row, r) => {
-                if (filterLower && r > 0) {
-                  const matches = row.some((v) => v.toLowerCase().includes(filterLower));
-                  if (!matches) return null;
-                }
-                const isFrozenRow = Boolean(currentSheet.freezeHeader && r === 0);
-                return (
-                  <tr key={r} className={isFrozenRow ? "excel-frozen-row" : undefined}>
-                    <th
-                      className="row-hdr"
-                      style={{
-                        background: r >= minR && r <= maxR ? "var(--accent-soft)" : undefined,
-                        color: r >= minR && r <= maxR ? "var(--accent)" : undefined,
-                      }}
-                    >
-                      {r + 1}
-                    </th>
-                    {row.map((rawVal, c) => {
-                      const isAnchor = selStart.r === r && selStart.c === c;
-                      const inRange = r >= minR && r <= maxR && c >= minC && c <= maxC;
-                      const isEdit = editingCell?.r === r && editingCell?.c === c;
-                      const cellStyle = currentSheet.styles?.[`${r}:${c}`];
-                      const rawEvaluated = evaluatedGrid[r]?.[c] ?? rawVal;
-                      const displayVal = formatCellDisplay(rawEvaluated, cellStyle?.numFormat);
-                      const isNumeric = rawEvaluated !== "" && !isNaN(Number(rawEvaluated));
-                      const justify =
-                        cellStyle?.align === "center"
-                          ? "center"
-                          : cellStyle?.align === "right"
-                          ? "flex-end"
-                          : cellStyle?.align === "left"
-                          ? "flex-start"
-                          : isNumeric
-                          ? "flex-end"
-                          : "flex-start";
-
-                      return (
-                        <td
-                          key={c}
-                          className={`${isAnchor ? "selected" : ""} ${inRange && !isAnchor ? "in-range" : ""}`}
-                          style={{
-                            width: colWidths[c],
-                            minWidth: colWidths[c],
-                            background: cellStyle?.bg || (isFrozenRow ? "var(--bg-subtle)" : undefined),
-                          }}
-                          onMouseDown={(e) => {
-                            if (editingCell && (editingCell.r !== r || editingCell.c !== c)) {
-                              setEditingCell(null);
-                            }
-                            if (e.shiftKey) {
-                              setSelEnd({ r, c });
-                            } else {
-                              setSelStart({ r, c });
-                              setSelEnd({ r, c });
-                              setIsDraggingSel(true);
-                            }
-                          }}
-                          onMouseEnter={() => {
-                            if (isDraggingSel) {
-                              setSelEnd({ r, c });
-                            }
-                          }}
-                          onDoubleClick={() => {
-                            pushUndoSnapshot();
-                            setSelStart({ r, c });
-                            setSelEnd({ r, c });
-                            setEditingCell({ r, c });
-                          }}
-                        >
-                          {isEdit ? (
-                            <input
-                              autoFocus
-                              className="excel-cell-input"
-                              value={rawVal}
-                              onChange={(e) => setCellValue(r, c, e.target.value, false)}
-                              onBlur={() => setEditingCell(null)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                  setEditingCell(null);
-                                  const next = { r: Math.min(rowCount - 1, r + 1), c };
-                                  setSelStart(next);
-                                  setSelEnd(next);
-                                  gridWrapRef.current?.focus();
-                                } else if (e.key === "Tab") {
-                                  e.preventDefault();
-                                  setEditingCell(null);
-                                  const next = { r, c: Math.min(colCount - 1, c + (e.shiftKey ? -1 : 1)) };
-                                  setSelStart(next);
-                                  setSelEnd(next);
-                                  gridWrapRef.current?.focus();
-                                } else if (e.key === "Escape") {
-                                  setEditingCell(null);
-                                  gridWrapRef.current?.focus();
-                                }
-                              }}
-                            />
-                          ) : (
-                            <div
-                              className="excel-cell-display"
-                              style={{
-                                fontWeight: cellStyle?.bold !== undefined ? (cellStyle.bold ? 700 : 400) : r === 0 ? 600 : 400,
-                                fontStyle: cellStyle?.italic ? "italic" : "normal",
-                                color: cellStyle?.color || undefined,
-                                justifyContent: justify,
-                              }}
-                              title={rawVal}
-                            >
-                              {displayVal}
-                            </div>
-                          )}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
+              {pinnedRowIdx !== null && renderGridRow(pinnedRowIdx)}
+              {topSpacerH > 0 && (
+                <tr aria-hidden="true" style={{ height: topSpacerH }}>
+                  <td colSpan={colCount + 1} style={{ padding: 0, border: 0, height: topSpacerH }} />
+                </tr>
+              )}
+              {renderedBodyIndices.map((r) => renderGridRow(r))}
+              {bottomSpacerH > 0 && (
+                <tr aria-hidden="true" style={{ height: bottomSpacerH }}>
+                  <td colSpan={colCount + 1} style={{ padding: 0, border: 0, height: bottomSpacerH }} />
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

@@ -12,8 +12,10 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  Calendar,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Columns3,
   FileOutput,
   Highlighter,
@@ -22,9 +24,12 @@ import {
   Link2,
   List,
   ListOrdered,
+  Maximize2,
+  Minus,
   Palette,
   Quote,
   Redo2,
+  RemoveFormatting,
   Rows3,
   Search,
   SeparatorHorizontal,
@@ -33,12 +38,21 @@ import {
   Trash2,
   Underline,
   Undo2,
+  Wand2,
   X,
 } from "lucide-react";
 import { DocumentTab } from "../types/document";
 import { EditorHandle } from "../types/editor";
 import { docxBytesToHtml, htmlToDocxBytes, sanitizeDocumentHtml } from "../utils/docxIO";
 import { wordHtmlToPdfBytes } from "../utils/pdfExport";
+import { formatTodayLong, loadAutoFillProfile } from "../utils/templatesAndAutofill";
+import {
+  AUTOCOMPLETE_WORD_FORMS,
+  AutoCompleteWordFormId,
+  WORD_FORM_BLOCKS,
+  applyProfileToWordHtml,
+  buildAutoCompleteWordFormHtml,
+} from "../utils/wordForms";
 import { pickOpenFiles, pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
 
 interface WordEditorProps {
@@ -47,6 +61,8 @@ interface WordEditorProps {
   onMarkDirty: (dirty: boolean) => void;
   onUpdateTabMeta: (patch: Partial<DocumentTab>) => void;
   onOpenNewPdfTab: (title: string, bytes: Uint8Array) => void;
+  onOpenNewWordTab?: (title: string, html: string) => void;
+  onOpenAutoFill?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -87,7 +103,18 @@ function bytesToDataUrl(bytes: Uint8Array, name: string): string {
 }
 
 export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
-  ({ tab, onMarkDirty, onUpdateTabMeta, onOpenNewPdfTab, onNotify }, ref) => {
+  (
+    {
+      tab,
+      onMarkDirty,
+      onUpdateTabMeta,
+      onOpenNewPdfTab,
+      onOpenNewWordTab,
+      onOpenAutoFill,
+      onNotify,
+    },
+    ref
+  ) => {
     const editorRef = useRef<HTMLDivElement>(null);
     const savedRangeRef = useRef<Range | null>(null);
     const [loading, setLoading] = useState(true);
@@ -110,6 +137,13 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
     const [findQuery, setFindQuery] = useState("");
     const [replaceQuery, setReplaceQuery] = useState("");
     const [matchCount, setMatchCount] = useState(0);
+
+    // Forms Builder & QoL states
+    const [showFormsMenu, setShowFormsMenu] = useState(false);
+    const formsBtnRef = useRef<HTMLButtonElement>(null);
+    const [formsMenuPos, setFormsMenuPos] = useState<{ top: number; left: number } | null>(null);
+    const [lineSpacing, setLineSpacing] = useState("1.6");
+    const [widePage, setWidePage] = useState(false);
 
     const countTimerRef = useRef<number | null>(null);
 
@@ -403,6 +437,89 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
       exec("insertHTML", `<hr class="word-page-break" /><p><br/></p>`);
     };
 
+    const insertDividerLine = () => {
+      exec("insertHTML", `<hr style="border:none;border-top:1px solid #cbd5e1;margin:14px 0;" /><p><br/></p>`);
+    };
+
+    const insertTodayDate = () => {
+      exec("insertHTML", `<span class="wf-field" data-wf-field="date">${formatTodayLong()}</span>`);
+    };
+
+    const toggleFormsMenu = () => {
+      setShowFormsMenu((open) => {
+        if (!open && formsBtnRef.current) {
+          const rect = formsBtnRef.current.getBoundingClientRect();
+          const menuW = 285;
+          setFormsMenuPos({
+            top: Math.min(rect.bottom + 4, window.innerHeight - 160),
+            left: Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8)),
+          });
+        }
+        return !open;
+      });
+    };
+
+    const handleInsertFormBlock = (html: string) => {
+      setShowFormsMenu(false);
+      restoreSelection();
+      exec("insertHTML", sanitizeDocumentHtml(html));
+      updateCounts();
+    };
+
+    const handleLoadAutoCompleteForm = (id: AutoCompleteWordFormId, fileName: string, title: string) => {
+      setShowFormsMenu(false);
+      const profile = loadAutoFillProfile();
+      const formHtml = buildAutoCompleteWordFormHtml(id, profile);
+      if (onOpenNewWordTab) {
+        onOpenNewWordTab(fileName, formHtml);
+        onNotify(`Opened "${title}" — click Auto-Fill anytime after updating your Office Profile.`);
+      } else if (editorRef.current) {
+        editorRef.current.innerHTML = sanitizeDocumentHtml(formHtml);
+        onMarkDirty(true);
+        updateCountsNow();
+        onNotify(`Loaded "${title}" into editor.`);
+      }
+    };
+
+    const handleAutoFillWord = () => {
+      if (!editorRef.current) return;
+      const profile = loadAutoFillProfile();
+      const hasAny = Object.values(profile).some((v) => v.trim().length > 0);
+      const { html, filledCount } = applyProfileToWordHtml(editorRef.current.innerHTML, profile);
+      if (filledCount > 0) {
+        editorRef.current.innerHTML = sanitizeDocumentHtml(html);
+        onMarkDirty(true);
+        updateCountsNow();
+        onNotify(`Auto-filled ${filledCount} field(s) from your Office Profile!`);
+      } else if (!hasAny && onOpenAutoFill) {
+        onOpenAutoFill();
+      } else {
+        onNotify("No matching form fields found — insert fields from the Forms menu first.");
+      }
+    };
+
+    const handleEditorClick = (e: React.MouseEvent<HTMLDivElement>) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.classList.contains("wf-check")) {
+        e.preventDefault();
+        const isChecked = target.textContent?.includes("☑");
+        target.textContent = isChecked ? "☐" : "☑";
+        onMarkDirty(true);
+        return;
+      }
+      // Allow toggling inline Unicode checkboxes inside tables/paragraphs too
+      if (target.textContent && target.textContent.length <= 2) {
+        if (target.textContent.trim() === "☐") {
+          target.textContent = "☑";
+          onMarkDirty(true);
+        } else if (target.textContent.trim() === "☑") {
+          target.textContent = "☐";
+          onMarkDirty(true);
+        }
+      }
+    };
+
     // Find & Replace helpers
     useEffect(() => {
       if (!showSearch || !findQuery.trim() || !editorRef.current) {
@@ -476,8 +593,13 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
           const html = editorRef.current?.innerHTML || "<p></p>";
           const bytes = await htmlToDocxBytes(html);
           let targetPath = saveAs ? null : tab.path;
+          // Force Save As .docx when opened from .dotx/.docm/.dotm so templates & macros are never overwritten
+          if (targetPath && !/\.docx$/i.test(targetPath)) {
+            targetPath = null;
+          }
           if (!targetPath) {
-            const defName = tab.title.toLowerCase().endsWith(".docx") ? tab.title : `${tab.title}.docx`;
+            const stem = tab.title.replace(/\.(docx|dotx|docm|dotm)$/i, "");
+            const defName = `${stem}.docx`;
             targetPath = await pickSaveFile(defName, ["docx"], "Word Document");
             if (!targetPath) return;
           }
@@ -495,7 +617,7 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
     const handleExportPdf = useCallback(async () => {
       try {
         const html = editorRef.current?.innerHTML || "<p></p>";
-        const base = tab.title.replace(/\.docx$/i, "");
+        const base = tab.title.replace(/\.(docx|dotx|docm|dotm)$/i, "");
         const pdfBytes = await wordHtmlToPdfBytes(html, base);
         onOpenNewPdfTab(`${base}.pdf`, pdfBytes);
         onNotify("Converted Word document to PDF in a new tab!");
@@ -667,8 +789,54 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
             <button className="icon-btn" onClick={insertQuickTable} title="Insert Table">
               <Table size={14} />
             </button>
+            <button className="icon-btn" onClick={() => exec("removeFormat")} title="Clear Formatting">
+              <RemoveFormatting size={14} />
+            </button>
+            <button className="icon-btn" onClick={insertTodayDate} title="Insert Today's Date">
+              <Calendar size={14} />
+            </button>
+            <button className="icon-btn" onClick={insertDividerLine} title="Insert Horizontal Divider">
+              <Minus size={14} />
+            </button>
             <button className="icon-btn" onClick={insertPageBreak} title="Insert Page Break">
               <SeparatorHorizontal size={14} />
+            </button>
+            <select
+              className="subbar-select"
+              value={lineSpacing}
+              onChange={(e) => setLineSpacing(e.target.value)}
+              title="Line Spacing"
+              style={{ width: 54 }}
+            >
+              <option value="1.0">1.0</option>
+              <option value="1.25">1.25</option>
+              <option value="1.6">1.6</option>
+              <option value="2.0">2.0</option>
+            </select>
+            <button
+              className={`icon-btn ${widePage ? "active" : ""}`}
+              onClick={() => setWidePage((w) => !w)}
+              title="Toggle Standard / Wide Page Width"
+            >
+              <Maximize2 size={13} />
+            </button>
+            <div className="divider-v" />
+            <button
+              ref={formsBtnRef}
+              className={`icon-btn ${showFormsMenu ? "active" : ""}`}
+              onClick={toggleFormsMenu}
+              title="Insert Form Fields or Launch Auto-Complete Office Forms"
+              style={{ fontWeight: 600 }}
+            >
+              <ClipboardList size={14} color="var(--accent)" /> Forms
+            </button>
+            <button
+              className="icon-btn"
+              onClick={handleAutoFillWord}
+              title="Auto-fill form fields & [Name]/[Company]/[Address] tokens from your saved Office Profile"
+              style={{ color: "#15803d", fontWeight: 600 }}
+            >
+              <Wand2 size={14} /> Auto-Fill
             </button>
           </div>
 
@@ -685,6 +853,53 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
             </button>
           </div>
         </div>
+
+        {/* Word Form Builder & Auto-Complete Forms Dropdown */}
+        {showFormsMenu && formsMenuPos && (
+          <div
+            className="tools-dropdown"
+            style={{
+              position: "fixed",
+              top: formsMenuPos.top,
+              left: formsMenuPos.left,
+              width: 285,
+              maxHeight: "75vh",
+              overflowY: "auto",
+              zIndex: 80,
+            }}
+            onMouseLeave={() => setShowFormsMenu(false)}
+          >
+            <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)", padding: "4px 8px 2px" }}>
+              Insert Form Block
+            </div>
+            {WORD_FORM_BLOCKS.map((blk) => (
+              <button
+                key={blk.id}
+                className="tools-dropdown-item"
+                style={{ flexDirection: "column", alignItems: "flex-start", gap: 1, padding: "5px 9px" }}
+                onClick={() => handleInsertFormBlock(blk.html)}
+              >
+                <span style={{ fontSize: 12, fontWeight: 600 }}>{blk.label}</span>
+                <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{blk.description}</span>
+              </button>
+            ))}
+            <div style={{ height: 1, background: "var(--border)", margin: "5px 6px" }} />
+            <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", color: "var(--text-muted)", padding: "3px 8px 2px" }}>
+              Auto-Complete Office Forms
+            </div>
+            {AUTOCOMPLETE_WORD_FORMS.map((form) => (
+              <button
+                key={form.id}
+                className="tools-dropdown-item"
+                style={{ flexDirection: "column", alignItems: "flex-start", gap: 1, padding: "5px 9px" }}
+                onClick={() => handleLoadAutoCompleteForm(form.id, form.fileName, form.title)}
+              >
+                <span style={{ fontSize: 12, fontWeight: 600 }}>{form.title}</span>
+                <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{form.subtitle}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Contextual Table Ribbon (only appears when cursor is inside a table) */}
         {inTable && (
@@ -797,10 +1012,12 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
           )}
           <div
             ref={editorRef}
-            className="word-paper"
+            className={`word-paper ${widePage ? "wide" : ""}`}
+            style={{ lineHeight: lineSpacing }}
             contentEditable
             suppressContentEditableWarning
             onPaste={handlePaste}
+            onClick={handleEditorClick}
             onMouseUp={detectSelectionContext}
             onKeyUp={detectSelectionContext}
             onInput={() => {
@@ -817,7 +1034,7 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
             {estPages} {estPages === 1 ? "page" : "pages"}
           </span>
           <span style={{ color: "var(--text-muted)" }}>
-            Tip: Paste images directly (Ctrl+V) • Ctrl+F Find &amp; Replace
+            Tip: Click ☐ checkboxes to toggle • Forms menu for Auto-Complete templates • Ctrl+V pastes images
           </span>
         </div>
       </div>

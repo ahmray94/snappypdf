@@ -22,6 +22,7 @@ import {
   Clock,
   Columns2,
   CopyPlus,
+  Crop,
   Droplets,
   EyeOff,
   FileDiff,
@@ -38,6 +39,7 @@ import {
   Minimize2,
   MoreHorizontal,
   PanelLeft,
+  PenTool,
   Plus,
   Redo2,
   RotateCcw,
@@ -137,6 +139,7 @@ import {
   saveSnapEnabled,
 } from "../utils/snapGuides";
 import { ReviewItemStatus, summarizeReviewItems } from "../utils/stampLibrary";
+import { SignatureLineTarget, findSignatureLinesInSpans } from "../utils/signatureVault";
 import {
   PdfDefaultZoom,
   loadDefaultPdfZoom,
@@ -182,6 +185,9 @@ const WatermarkPageNumModal = lazy(() =>
 );
 const SmartRedactModal = lazy(() =>
   import("./SmartRedactModal").then((m) => ({ default: m.SmartRedactModal }))
+);
+const PdfPageGeometryModal = lazy(() =>
+  import("./PdfPageGeometryModal").then((m) => ({ default: m.PdfPageGeometryModal }))
 );
 
 const EMPTY_ANNOTATIONS: Annotation[] = [];
@@ -952,6 +958,10 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const annotationsRef = useRef(annotations);
     const undoStackRef = useRef(undoStack);
     const redoStackRef = useRef(redoStack);
+    const isMountedRef = useRef(true);
+    const searchSeqRef = useRef(0);
+    const searchDebounceRef = useRef<number | null>(null);
+    const pageTextCacheRef = useRef<Map<string, string>>(new Map());
     pagesRef.current = pages;
     annotationsRef.current = annotations;
     undoStackRef.current = undoStack;
@@ -959,7 +969,15 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
 
     // Destroy all pdf.js worker proxies cleanly when this PDF tab unmounts
     useEffect(() => {
+      isMountedRef.current = true;
       return () => {
+        isMountedRef.current = false;
+        searchSeqRef.current++;
+        if (searchDebounceRef.current !== null) {
+          window.clearTimeout(searchDebounceRef.current);
+          searchDebounceRef.current = null;
+        }
+        pageTextCacheRef.current.clear();
         proxiesRef.current.forEach((p) => {
           p.destroy().catch(() => {});
         });
@@ -1030,6 +1048,10 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [showSignatureModal, setShowSignatureModal] = useState(false);
     const [showStampModal, setShowStampModal] = useState(false);
     const [showPrintStudio, setShowPrintStudio] = useState(false);
+    const [showGeometryModal, setShowGeometryModal] = useState(false);
+    const [signTargets, setSignTargets] = useState<SignatureLineTarget[]>([]);
+    const [signTargetIdx, setSignTargetIdx] = useState(0);
+    const [findingSignLines, setFindingSignLines] = useState(false);
     const [showCompressModal, setShowCompressModal] = useState(false);
     const [compressBusy, setCompressBusy] = useState(false);
     const [compressProgress, setCompressProgress] = useState("");
@@ -1097,6 +1119,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           }
           setPasswordRequired(false);
           setPasswordError("");
+          pageTextCacheRef.current.clear();
           const prevMain = proxiesRef.current.get("main");
           if (prevMain && prevMain !== proxy) {
             prevMain.destroy().catch(() => {});
@@ -1497,8 +1520,14 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         for (let i = 0; i < targets.length; i++) {
           const spec = targets[i];
           const canvas = await renderPageForOcr(spec);
-          const pngBytes = await canvasToPngBytes(canvas);
-          const res = await runOcrOnPngBytes(pngBytes, selectedOcrLang || undefined);
+          let res: Awaited<ReturnType<typeof runOcrOnPngBytes>>;
+          try {
+            const pngBytes = await canvasToPngBytes(canvas);
+            res = await runOcrOnPngBytes(pngBytes, selectedOcrLang || undefined);
+          } finally {
+            canvas.width = 0;
+            canvas.height = 0;
+          }
           nextLayers[spec.id] = res.lines;
           totalLines += res.lines.length;
           if (targets.length > 1) {
@@ -1590,10 +1619,16 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                 const c = document.createElement("canvas");
                 c.width = Math.round(vp.width);
                 c.height = Math.round(vp.height);
-                const ctx = c.getContext("2d")!;
-                ctx.fillStyle = "#ffffff";
-                ctx.fillRect(0, 0, c.width, c.height);
-                await page.render({ canvasContext: ctx, viewport: vp }).promise;
+                try {
+                  const ctx = c.getContext("2d")!;
+                  ctx.fillStyle = "#ffffff";
+                  ctx.fillRect(0, 0, c.width, c.height);
+                  await page.render({ canvasContext: ctx, viewport: vp }).promise;
+                } catch (err) {
+                  c.width = 0;
+                  c.height = 0;
+                  throw err;
+                }
                 return {
                   canvas: c,
                   pageWidthPt: baseVp.width,
@@ -2289,51 +2324,69 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       onNotify,
     ]);
 
-    // Search text across all PDF pages (including OCR layers & added text boxes!)
+    // Search text across all PDF pages (debounced, cancellable, and cached per page)
     const runSearch = useCallback(
-      async (q: string) => {
+      (q: string) => {
         setSearchQuery(q);
+        if (searchDebounceRef.current !== null) {
+          window.clearTimeout(searchDebounceRef.current);
+          searchDebounceRef.current = null;
+        }
+        const seq = ++searchSeqRef.current;
         const trimmed = q.trim().toLowerCase();
         if (!trimmed) {
           setSearchMatches([]);
           setSearchIdx(0);
           return;
         }
-        const matchedIds: string[] = [];
-        for (const spec of pages) {
-          // Check OCR layer first if present
-          const ocr = ocrLayersByPage[spec.id];
-          if (ocr && ocr.some((l) => l.text.toLowerCase().includes(trimmed))) {
-            matchedIds.push(spec.id);
-            continue;
-          }
-          if (spec.sourceId === "blank" || spec.sourcePageIndex < 0) continue;
-          const proxy = proxies.get(spec.sourceId);
-          if (!proxy) continue;
-          try {
-            const page = await proxy.getPage(spec.sourcePageIndex + 1);
-            const txtContent = await page.getTextContent();
-            const fullText = txtContent.items
-              .map((it) => ("str" in it ? it.str : ""))
-              .join(" ")
-              .toLowerCase();
-            if (fullText.includes(trimmed)) {
+        searchDebounceRef.current = window.setTimeout(async () => {
+          searchDebounceRef.current = null;
+          if (seq !== searchSeqRef.current) return;
+          const matchedIds: string[] = [];
+          for (const spec of pages) {
+            if (seq !== searchSeqRef.current) return;
+            // Check OCR layer first if present
+            const ocr = ocrLayersByPage[spec.id];
+            if (ocr && ocr.some((l) => l.text.toLowerCase().includes(trimmed))) {
               matchedIds.push(spec.id);
+              continue;
             }
-          } catch {
-            // skip
+            if (spec.sourceId === "blank" || spec.sourcePageIndex < 0) continue;
+            const proxy = proxies.get(spec.sourceId);
+            if (!proxy) continue;
+            try {
+              const cacheKey = `${spec.sourceId}:${spec.sourcePageIndex}`;
+              let fullText = pageTextCacheRef.current.get(cacheKey);
+              if (fullText === undefined) {
+                const page = await proxy.getPage(spec.sourcePageIndex + 1);
+                if (seq !== searchSeqRef.current) return;
+                const txtContent = await page.getTextContent();
+                if (seq !== searchSeqRef.current) return;
+                fullText = txtContent.items
+                  .map((it) => ("str" in it ? it.str : ""))
+                  .join(" ")
+                  .toLowerCase();
+                pageTextCacheRef.current.set(cacheKey, fullText);
+              }
+              if (fullText.includes(trimmed)) {
+                matchedIds.push(spec.id);
+              }
+            } catch {
+              // skip
+            }
           }
-        }
-        for (const ann of annotations) {
-          if (ann.kind === "text" && ann.text.toLowerCase().includes(trimmed)) {
-            if (!matchedIds.includes(ann.pageId)) matchedIds.push(ann.pageId);
+          if (seq !== searchSeqRef.current) return;
+          for (const ann of annotations) {
+            if (ann.kind === "text" && ann.text.toLowerCase().includes(trimmed)) {
+              if (!matchedIds.includes(ann.pageId)) matchedIds.push(ann.pageId);
+            }
           }
-        }
-        setSearchMatches(matchedIds);
-        setSearchIdx(0);
-        if (matchedIds[0]) {
-          document.getElementById(`pdf-page-${matchedIds[0]}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
-        }
+          setSearchMatches(matchedIds);
+          setSearchIdx(0);
+          if (matchedIds[0]) {
+            document.getElementById(`pdf-page-${matchedIds[0]}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+          }
+        }, 160);
       },
       [pages, proxies, annotations, ocrLayersByPage]
     );
@@ -2476,6 +2529,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
 
         const nextSources = new Map(sourcesRef.current);
         const nextProxies = new Map(proxiesRef.current);
+        const newProxies: pdfjsLib.PDFDocumentProxy[] = [];
         const addedPages: PageSpec[] = [];
         const failedFiles: string[] = [];
         let mergedFiles = 0;
@@ -2490,6 +2544,11 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             const pdfBytes = await convertFileToPdfBytes(file.name, kind, file.bytes);
             const srcId = `merge-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
             const proxy = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+            if (!isMountedRef.current) {
+              proxy.destroy().catch(() => {});
+              continue;
+            }
+            newProxies.push(proxy);
             nextSources.set(srcId, pdfBytes);
             nextProxies.set(srcId, proxy);
             for (let i = 0; i < proxy.numPages; i++) {
@@ -2504,6 +2563,13 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           } catch {
             failedFiles.push(file.name);
           }
+        }
+
+        if (!isMountedRef.current) {
+          for (const p of newProxies) {
+            p.destroy().catch(() => {});
+          }
+          return { addedPages: 0, mergedFiles: 0, failedFiles: [] };
         }
 
         if (addedPages.length > 0) {
@@ -2774,6 +2840,46 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const scrollToPage = (pageId: string) => {
       setActivePageId(pageId);
       document.getElementById(`pdf-page-${pageId}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    };
+
+    const handleFindSignatureLines = async () => {
+      if (findingSignLines || pages.length === 0) return;
+      setFindingSignLines(true);
+      try {
+        const found: SignatureLineTarget[] = [];
+        for (let i = 0; i < pages.length; i++) {
+          const spec = pages[i];
+          if (spec.sourceId === "blank" || spec.sourcePageIndex < 0) continue;
+          const proxy = proxiesRef.current.get(spec.sourceId);
+          if (!proxy) continue;
+          const spans = await extractSpansFromPdfPage({
+            spec,
+            pdfProxy: proxy,
+            ocrLines: ocrLayersByPage[spec.id],
+          });
+          found.push(...findSignatureLinesInSpans(spec.id, i + 1, spans));
+        }
+        if (found.length === 0) {
+          setSignTargets([]);
+          onNotify("No signature or initials lines detected in embedded text (use OCR first for scanned PDFs).");
+          return;
+        }
+        setSignTargets(found);
+        setSignTargetIdx(0);
+        scrollToPage(found[0].pageId);
+        onNotify(`Found ${found.length} signature/initials line(s) across the document.`);
+      } catch (err) {
+        onNotify(`Signature line scan failed: ${String(err)}`);
+      } finally {
+        setFindingSignLines(false);
+      }
+    };
+
+    const jumpSignTarget = (delta: number) => {
+      if (signTargets.length === 0) return;
+      const next = (signTargetIdx + delta + signTargets.length) % signTargets.length;
+      setSignTargetIdx(next);
+      scrollToPage(signTargets[next].pageId);
     };
 
     const handleThumbClick = (e: React.MouseEvent, spec: PageSpec, idx: number) => {
@@ -3104,6 +3210,25 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                     className="tools-dropdown-item"
                     onClick={() => {
                       setShowToolsMenu(false);
+                      setShowGeometryModal(true);
+                    }}
+                  >
+                    <Crop size={14} color="#0d9488" /> Crop, Deskew &amp; Resize Pages...
+                  </button>
+                  <button
+                    className="tools-dropdown-item"
+                    disabled={findingSignLines}
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      handleFindSignatureLines();
+                    }}
+                  >
+                    <PenTool size={14} color="#7c3aed" /> {findingSignLines ? "Scanning..." : "Find Signature Lines..."}
+                  </button>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
                       setShowWatermarkModal(true);
                     }}
                   >
@@ -3366,6 +3491,41 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             </button>
           </div>
         </div>
+
+        {/* Floating Signature Line Finder Bar */}
+        {signTargets.length > 0 && (
+          <div className="sign-line-bar">
+            <PenTool size={13} color="var(--accent)" />
+            <span style={{ fontWeight: 700, fontSize: 12 }}>
+              Line {signTargetIdx + 1} / {signTargets.length}
+            </span>
+            <span style={{ fontSize: 12, color: "var(--text-secondary)", maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              Page {signTargets[signTargetIdx]?.pageNumber}: &ldquo;{signTargets[signTargetIdx]?.label}&rdquo;
+            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <button className="mini-icon-btn" onClick={() => jumpSignTarget(-1)} title="Previous Signature Line">
+                <ChevronUp size={14} />
+              </button>
+              <button className="mini-icon-btn" onClick={() => jumpSignTarget(1)} title="Next Signature Line">
+                <ChevronDown size={14} />
+              </button>
+              <button
+                className="icon-btn primary"
+                style={{ height: 24, fontSize: 11.5 }}
+                onClick={() => setShowSignatureModal(true)}
+              >
+                <PenTool size={12} /> Place Signature
+              </button>
+              <button
+                className="mini-icon-btn"
+                onClick={() => setSignTargets([])}
+                title="Close Signature Finder"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Clean Find Popover */}
         {showSearch && (
@@ -4099,13 +4259,58 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           {showSignatureModal && (
             <SignatureModal
               onClose={() => setShowSignatureModal(false)}
-              onApply={(dataUrl) => {
-                setPendingStampMeta(null);
-                setPendingStampUrl(dataUrl);
-                setTool("signature");
+              onApply={(dataUrl, kind) => {
+                if (kind === "initials") {
+                  setPendingStampMeta({
+                    dataUrl,
+                    label: "Initials",
+                    aspectRatio: 2.2,
+                    widthFraction: 0.11,
+                    keepToolActive: false,
+                    category: "stamp",
+                  });
+                  setPendingStampUrl(dataUrl);
+                  setTool("imageStamp");
+                  onNotify("Click anywhere on a page to place your initials.");
+                } else {
+                  setPendingStampMeta(null);
+                  setPendingStampUrl(dataUrl);
+                  setTool("signature");
+                  onNotify("Click anywhere on a page to place your signature.");
+                }
                 setShowSignatureModal(false);
-                onNotify("Click anywhere on a page to place your signature.");
               }}
+            />
+          )}
+
+          {showGeometryModal && (
+            <PdfPageGeometryModal
+              docTitle={tab.title}
+              pdfProxy={proxies.get(pages[activeIdx]?.sourceId || "main") || proxies.get("main") || null}
+              pages={pages}
+              activePageIdx={activeIdx}
+              onBuildCurrentBytes={() =>
+                buildEditedPdfBytes(
+                  sources,
+                  pages,
+                  annotations,
+                  formValues,
+                  flattenFormsOnSave,
+                  ocrLayersByPage,
+                  watermark,
+                  pageNumbers,
+                  {
+                    permanentRedaction: false,
+                    batesNumbers,
+                    customFormFields,
+                    outlines: outlineNodes,
+                    outlinesModified,
+                  }
+                )
+              }
+              onOpenResultPdf={onOpenNewPdfTab}
+              onNotify={onNotify}
+              onClose={() => setShowGeometryModal(false)}
             />
           )}
 

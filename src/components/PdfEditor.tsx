@@ -13,6 +13,7 @@ import { createPortal } from "react-dom";
 import { pdfjsLib } from "../utils/pdfjsInit";
 import {
   Archive,
+  BookMarked,
   BookOpen,
   Check,
   CheckSquare,
@@ -141,6 +142,10 @@ import {
 import { ReviewItemStatus, summarizeReviewItems } from "../utils/stampLibrary";
 import { SignatureLineTarget, findSignatureLinesInSpans } from "../utils/signatureVault";
 import {
+  computeSplitGroupsByBlankSeparators,
+  isCanvasBlankPage,
+} from "../utils/scanCleanup";
+import {
   PdfDefaultZoom,
   loadDefaultPdfZoom,
   saveDefaultPdfZoom,
@@ -158,6 +163,9 @@ export type { AppendableFile, AppendFilesResult, EditorHandle };
 
 const SignatureModal = lazy(() =>
   import("./SignatureModal").then((m) => ({ default: m.SignatureModal }))
+);
+const SnippetsModal = lazy(() =>
+  import("./SnippetsModal").then((m) => ({ default: m.SnippetsModal }))
 );
 const DigitalSignModal = lazy(() =>
   import("./DigitalSignModal").then((m) => ({ default: m.DigitalSignModal }))
@@ -1046,6 +1054,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       });
     };
     const [showSignatureModal, setShowSignatureModal] = useState(false);
+    const [showSnippetsModal, setShowSnippetsModal] = useState(false);
     const [showStampModal, setShowStampModal] = useState(false);
     const [showPrintStudio, setShowPrintStudio] = useState(false);
     const [showGeometryModal, setShowGeometryModal] = useState(false);
@@ -2030,6 +2039,91 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         );
       } catch (err) {
         onNotify(`Split failed: ${String(err)}`);
+      } finally {
+        setSplitBusy(false);
+      }
+    };
+
+    const detectCurrentBlankPageIndices = async (): Promise<number[]> => {
+      const blanks: number[] = [];
+      for (let i = 0; i < pages.length; i++) {
+        const spec = pages[i];
+        if (spec.sourceId === "blank" || spec.sourcePageIndex < 0) {
+          blanks.push(i);
+          continue;
+        }
+        const proxy = proxiesRef.current.get(spec.sourceId);
+        if (!proxy) continue;
+        const page = await proxy.getPage(spec.sourcePageIndex + 1);
+        const vp = page.getViewport({ scale: 0.45, rotation: (page.rotate + spec.rotation) % 360 });
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(vp.width));
+        c.height = Math.max(1, Math.round(vp.height));
+        try {
+          const ctx = c.getContext("2d", { willReadFrequently: true });
+          if (!ctx) continue;
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, c.width, c.height);
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+          if (isCanvasBlankPage(c)) blanks.push(i);
+        } finally {
+          c.width = 0;
+          c.height = 0;
+        }
+      }
+      return blanks;
+    };
+
+    const handleRemoveBlankPages = async () => {
+      if (pages.length <= 1) {
+        onNotify("Document only has 1 page.");
+        return;
+      }
+      try {
+        onNotify("Scanning pages for blank sheets...");
+        const blanks = await detectCurrentBlankPageIndices();
+        if (blanks.length === 0) {
+          onNotify("No blank pages detected.");
+          return;
+        }
+        if (blanks.length >= pages.length) {
+          onNotify("All pages appear blank — kept pages so document isn't empty.");
+          return;
+        }
+        const blankSet = new Set(blanks);
+        const removedIds = new Set(pages.filter((_, i) => blankSet.has(i)).map((p) => p.id));
+        pushHistory();
+        const kept = pages.filter((_, i) => !blankSet.has(i));
+        setPages(kept);
+        setAnnotations((prev) => prev.filter((a) => !removedIds.has(a.pageId)));
+        if (activePageId && removedIds.has(activePageId)) {
+          setActivePageId(kept[0].id);
+        }
+        onMarkDirty(true);
+        onNotify(`Removed ${blanks.length} blank page(s) (Ctrl+Z to undo).`);
+      } catch (err) {
+        onNotify(`Blank-page scan failed: ${String(err)}`);
+      }
+    };
+
+    const handleSplitByBlankPages = async () => {
+      if (splitBusy || pages.length === 0) return;
+      setSplitBusy(true);
+      try {
+        const blanks = await detectCurrentBlankPageIndices();
+        if (blanks.length === 0) {
+          onNotify("No blank separator pages found in this PDF.");
+          return;
+        }
+        const groups = computeSplitGroupsByBlankSeparators(pages.length, new Set(blanks));
+        if (groups.length === 0) {
+          onNotify("All pages appeared blank — nothing to split.");
+          return;
+        }
+        setSplitBusy(false);
+        await handleSplitPdf(groups, true);
+      } catch (err) {
+        onNotify(`Blank-separator split failed: ${String(err)}`);
       } finally {
         setSplitBusy(false);
       }
@@ -3045,6 +3139,14 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             >
               <Magnet size={14} /> Snap
             </button>
+            <button
+              className="icon-btn"
+              onClick={() => setShowSnippetsModal(true)}
+              title="Insert Reusable Clause or Text Snippet onto Current Page"
+              style={{ fontSize: 11.5 }}
+            >
+              <BookMarked size={14} /> Snippets
+            </button>
             <div className="divider-v" />
             <button
               className="icon-btn"
@@ -3183,7 +3285,17 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                       setShowSplitModal(true);
                     }}
                   >
-                    <Scissors size={14} /> Split by Page Range...
+                    <Scissors size={14} /> Split PDF (Ranges / Blanks / Bookmarks)...
+                  </button>
+                  <button
+                    className="tools-dropdown-item"
+                    onClick={() => {
+                      setShowToolsMenu(false);
+                      handleRemoveBlankPages();
+                    }}
+                    title="Auto-detect and remove blank scanned pages (supports Ctrl+Z undo)"
+                  >
+                    <Trash2 size={14} /> Remove Blank Pages...
                   </button>
                   <button
                     className="tools-dropdown-item"
@@ -4256,6 +4368,39 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         )}
 
         <Suspense fallback={null}>
+          {showSnippetsModal && (
+            <SnippetsModal
+              insertLabel="Place on Page"
+              onInsertSnippet={(text) => {
+                const targetPage = activePageId || pages[0]?.id;
+                if (!targetPage) return;
+                const lines = text.split(/\r?\n/);
+                const id = "tx-" + Math.random().toString(36).slice(2, 9);
+                handleAddAnnotation({
+                  id,
+                  pageId: targetPage,
+                  kind: "text",
+                  x: 0.1,
+                  y: 0.16,
+                  width: 0.72,
+                  height: Math.min(0.45, Math.max(0.055, lines.length * 0.028 + 0.02)),
+                  text,
+                  color: "#111827",
+                  backgroundColor: "transparent",
+                  fontSize: Math.max(10, Math.min(13, style.fontSize || 11)),
+                  fontFamily: style.fontFamily,
+                  bold: false,
+                  italic: false,
+                  opacity: 1,
+                });
+                setSelectedId(id);
+                setTool("select");
+                onNotify("Placed snippet onto page — drag to reposition.");
+              }}
+              onNotify={onNotify}
+              onClose={() => setShowSnippetsModal(false)}
+            />
+          )}
           {showSignatureModal && (
             <SignatureModal
               onClose={() => setShowSignatureModal(false)}
@@ -4363,8 +4508,10 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
             <SplitPdfModal
               totalPages={pages.length}
               busy={splitBusy}
+              outlines={outlineNodes}
               onClose={() => setShowSplitModal(false)}
               onSplit={handleSplitPdf}
+              onSplitByBlank={handleSplitByBlankPages}
             />
           )}
 

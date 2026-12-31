@@ -126,8 +126,13 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
   );
 
   const sheetsPlan = useMemo(
-    () => chunkPagesIntoSheets(targetPageIndices, settings.pagesPerSheet),
-    [targetPageIndices, settings.pagesPerSheet]
+    () =>
+      chunkPagesIntoSheets(
+        targetPageIndices,
+        settings.bookletMode ? 2 : settings.pagesPerSheet,
+        settings.bookletMode
+      ),
+    [targetPageIndices, settings.pagesPerSheet, settings.bookletMode]
   );
 
   useEffect(() => {
@@ -137,10 +142,22 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
   }, [sheetsPlan.length, previewSheetIdx]);
 
   const buildRenderSourcesForIndices = async (
-    indices: number[],
+    indices: Array<number | null>,
     includeAnn: boolean,
     includeNotes: boolean
   ): Promise<PageRenderSource[]> => {
+    const makeBlank = (slotIdx: number): PageRenderSource => ({
+      spec: {
+        id: `blank-pad-${slotIdx}`,
+        sourceId: "blank",
+        sourcePageIndex: -1,
+        rotation: 0,
+        width: 612,
+        height: 792,
+      },
+      proxy: null,
+      pageNumber1Based: 1,
+    });
     if (includeAnn && hasOverlays) {
       const cacheKey = includeNotes ? "with-notes" : "no-notes";
       let bakedProxy: pdfjsLib.PDFDocumentProxy;
@@ -186,19 +203,23 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
           }
         }
       }
-      return indices.map((idx) => ({
-        spec: {
-          ...pages[idx],
-          sourceId: "baked",
-          sourcePageIndex: idx,
-          rotation: 0, // rotation already baked into bakedBytes
-        },
-        proxy: bakedProxy,
-        pageNumber1Based: idx + 1,
-      }));
+      return indices.map((idx, slotIdx) => {
+        if (idx === null || !pages[idx]) return makeBlank(slotIdx);
+        return {
+          spec: {
+            ...pages[idx],
+            sourceId: "baked",
+            sourcePageIndex: idx,
+            rotation: 0, // rotation already baked into bakedBytes
+          },
+          proxy: bakedProxy,
+          pageNumber1Based: idx + 1,
+        };
+      });
     }
 
-    return indices.map((idx) => {
+    return indices.map((idx, slotIdx) => {
+      if (idx === null || !pages[idx]) return makeBlank(slotIdx);
       const spec = pages[idx];
       return {
         spec,
@@ -534,14 +555,39 @@ export const PrintStudioModal: React.FC<PrintStudioModalProps> = ({
                   <button
                     key={n}
                     type="button"
-                    className={`print-seg-btn ${settings.pagesPerSheet === n ? "active" : ""}`}
+                    className={`print-seg-btn ${!settings.bookletMode && settings.pagesPerSheet === n ? "active" : ""}`}
                     disabled={busy}
-                    onClick={() => update("pagesPerSheet", n)}
+                    onClick={() => {
+                      setSettings((prev) => {
+                        const next = { ...prev, pagesPerSheet: n, bookletMode: false };
+                        savePrintPrefs(next);
+                        return next;
+                      });
+                    }}
                   >
                     {n === 1 ? "1 / Sheet" : `${n}-up`}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  className={`print-seg-btn ${settings.bookletMode ? "active" : ""}`}
+                  disabled={busy}
+                  onClick={() => {
+                    setSettings((prev) => {
+                      const next = { ...prev, pagesPerSheet: 2 as const, bookletMode: true };
+                      savePrintPrefs(next);
+                      return next;
+                    });
+                  }}
+                >
+                  Booklet
+                </button>
               </div>
+              {settings.bookletMode && (
+                <div style={{ fontSize: 11, color: "var(--accent)", background: "var(--accent-soft)", padding: "4px 8px", borderRadius: 6, marginTop: 4 }}>
+                  Saddle-stitch order: print double-sided (<strong>Flip on Short Edge</strong>) &amp; fold in half.
+                </div>
+              )}
               {settings.pagesPerSheet === 1 ? (
                 <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
                   <select

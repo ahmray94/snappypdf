@@ -36,6 +36,7 @@ import {
   saveDropInsertPosition,
 } from "./utils/dropPrefs";
 import type { CustomSavedTemplate } from "./utils/templatesAndAutofill";
+import type { WordHeaderFooterConfig } from "./utils/docxIO";
 import { bytesToBase64 } from "./utils/binaryUtils";
 import { padColWidths, padSheetRows } from "./utils/sheetCore";
 import {
@@ -109,6 +110,15 @@ const ComparePdfModal = lazy(() =>
 const TemplatesAutoFillModal = lazy(() =>
   import("./components/TemplatesAutoFillModal").then((m) => ({ default: m.TemplatesAutoFillModal }))
 );
+const MailMergeModal = lazy(() =>
+  import("./components/MailMergeModal").then((m) => ({ default: m.MailMergeModal }))
+);
+const SnippetsModal = lazy(() =>
+  import("./components/SnippetsModal").then((m) => ({ default: m.SnippetsModal }))
+);
+const PrintQueueModal = lazy(() =>
+  import("./components/PrintQueueModal").then((m) => ({ default: m.PrintQueueModal }))
+);
 
 function tabUid(): string {
   return "tab-" + Math.random().toString(36).slice(2, 9) + Date.now().toString(36);
@@ -133,6 +143,13 @@ export default function App() {
   const [showHelpModal, setShowHelpModal] = useState(false);
   const [showCompareModal, setShowCompareModal] = useState(false);
   const [templatesModalTab, setTemplatesModalTab] = useState<"templates" | "autofill" | null>(null);
+  const [mailMergeCtx, setMailMergeCtx] = useState<{
+    html?: string;
+    title?: string;
+    headerFooter?: WordHeaderFooterConfig;
+  } | null>(null);
+  const [showSnippetsModal, setShowSnippetsModal] = useState(false);
+  const [showPrintQueue, setShowPrintQueue] = useState(false);
   const [zenMode, setZenMode] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [showBatchModal, setShowBatchModal] = useState(false);
@@ -1130,6 +1147,17 @@ export default function App() {
     });
   }, [placeTabInWorkspace]);
 
+  const handleNewPresentation = useCallback(() => {
+    placeTabInWorkspace({
+      id: tabUid(),
+      title: "Presentation.pptx",
+      path: null,
+      kind: "pptx",
+      bytes: new Uint8Array(),
+      dirty: true,
+    });
+  }, [placeTabInWorkspace]);
+
   const handleNewTextDoc = useCallback(() => {
     placeTabInWorkspace({
       id: tabUid(),
@@ -1789,6 +1817,9 @@ export default function App() {
             onOpenBatch={() => setShowBatchModal(true)}
             onOpenScan={() => setShowScanModal(true)}
             onOpenTemplates={() => setTemplatesModalTab("templates")}
+            onOpenMailMerge={() => setMailMergeCtx({})}
+            onOpenPrintQueue={() => setShowPrintQueue(true)}
+            onNewPresentation={handleNewPresentation}
             onOpenCompare={() => setShowCompareModal(true)}
             onOpenCommandPalette={() => setShowCommandPalette(true)}
             onOpenAppearance={() => setShowAppearanceModal(true)}
@@ -1832,6 +1863,7 @@ export default function App() {
               onToggleDropMergeAuto={handleToggleDropMergeAuto}
               onOpenCompare={handleOpenCompareModal}
               onOpenAutoFill={handleOpenAutoFillModal}
+              onOpenMailMerge={(ctx) => setMailMergeCtx(ctx)}
               onNotify={notify}
             />
           );
@@ -2093,12 +2125,101 @@ export default function App() {
             onOpenCompare={() => setShowCompareModal(true)}
             onOpenTemplates={() => setTemplatesModalTab("templates")}
             onOpenAutoFill={() => setTemplatesModalTab("autofill")}
+            onOpenMailMerge={() => setMailMergeCtx({})}
+            onOpenSnippets={() => setShowSnippetsModal(true)}
+            onOpenPrintQueue={() => setShowPrintQueue(true)}
+            onNewPresentation={handleNewPresentation}
             onUpdateAppearance={setAppearance}
             onCheckUpdates={() => {
               setShowUpdateModal(true);
               runUpdateCheck(false);
             }}
             onClose={() => setShowCommandPalette(false)}
+          />
+        )}
+
+        {mailMergeCtx && (
+          <MailMergeModal
+            initialTemplateHtml={mailMergeCtx.html}
+            initialTemplateTitle={mailMergeCtx.title}
+            initialHeaderFooter={mailMergeCtx.headerFooter}
+            openWordTabs={tabs
+              .filter((t) => t.kind === "docx")
+              .map((t) => ({
+                id: t.id,
+                title: t.title,
+                getHtml: async () => {
+                  const draft = await editorRefs.current.get(t.id)?.getSessionDraft?.();
+                  if (draft?.draftHtml) return draft.draftHtml;
+                  if (t.initialHtml) return t.initialHtml;
+                  if (t.bytes.length > 0) {
+                    const { docxBytesToHtml } = await import("./utils/docxIO");
+                    return await docxBytesToHtml(t.bytes);
+                  }
+                  return null;
+                },
+              }))}
+            openExcelTabs={tabs
+              .filter((t) => t.kind === "xlsx")
+              .map((t) => ({
+                id: t.id,
+                title: t.title,
+                getSheets: async () => {
+                  const draft = await editorRefs.current.get(t.id)?.getSessionDraft?.();
+                  if (draft?.draftSheets && draft.draftSheets.length > 0) return draft.draftSheets;
+                  if (t.initialSheets && t.initialSheets.length > 0) return t.initialSheets;
+                  if (t.bytes.length > 0) {
+                    const { xlsxBytesToSheets } = await import("./utils/xlsxIO");
+                    return xlsxBytesToSheets(t.bytes, /\.csv$/i.test(t.title));
+                  }
+                  return null;
+                },
+              }))}
+            onOpenNewPdfTab={openGeneratedPdfTab}
+            onNotify={notify}
+            onClose={() => setMailMergeCtx(null)}
+          />
+        )}
+
+        {showSnippetsModal && (
+          <SnippetsModal
+            insertLabel={focusedTab?.kind === "pdf" ? "Place on Page" : undefined}
+            onInsertSnippet={
+              focusedTab?.kind === "pdf"
+                ? (text) => editorRefs.current.get(focusedTab.id)?.insertTextAnnotation?.(text)
+                : undefined
+            }
+            onNotify={notify}
+            onClose={() => setShowSnippetsModal(false)}
+          />
+        )}
+
+        {showPrintQueue && (
+          <PrintQueueModal
+            openTabs={tabs.map((t) => ({
+              id: t.id,
+              title: t.title,
+              kind: t.kind,
+              getBytes: async () => {
+                const draft = await editorRefs.current.get(t.id)?.getSessionDraft?.();
+                if (draft?.bytes && draft.bytes.length > 0) return draft.bytes;
+                if (draft?.draftHtml) {
+                  const { htmlToDocxBytes } = await import("./utils/docxIO");
+                  return await htmlToDocxBytes(draft.draftHtml);
+                }
+                if (draft?.draftSheets && draft.draftSheets.length > 0) {
+                  const { sheetsToXlsxBytes } = await import("./utils/xlsxIO");
+                  return sheetsToXlsxBytes(draft.draftSheets, false);
+                }
+                if (draft?.draftText !== undefined) {
+                  return new TextEncoder().encode(draft.draftText);
+                }
+                return t.bytes.length > 0 ? t.bytes : null;
+              },
+            }))}
+            onOpenNewPdfTab={openGeneratedPdfTab}
+            onNotify={notify}
+            onClose={() => setShowPrintQueue(false)}
           />
         )}
 

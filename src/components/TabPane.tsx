@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback } from "react";
 import { DocumentTab, SheetData } from "../types/document";
 import { EditorHandle } from "../types/editor";
+import { WordHeaderFooterConfig } from "../utils/docxIO";
 import { ErrorBoundary } from "./ErrorBoundary";
 
 const PdfEditor = lazy(() =>
@@ -65,6 +66,7 @@ interface TabPaneProps {
   onToggleDropMergeAuto: () => void;
   onOpenCompare: () => void;
   onOpenAutoFill: () => void;
+  onOpenMailMerge?: (ctx: { html: string; title: string; headerFooter?: WordHeaderFooterConfig }) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -90,6 +92,7 @@ export const TabPane: React.FC<TabPaneProps> = React.memo(
     onToggleDropMergeAuto,
     onOpenCompare,
     onOpenAutoFill,
+    onOpenMailMerge,
     onNotify,
   }) => {
     const handleRef = useCallback(
@@ -181,6 +184,7 @@ export const TabPane: React.FC<TabPaneProps> = React.memo(
                   ref={handleRef}
                   onOpenNewWordTab={onOpenNewWordTab}
                   onOpenAutoFill={onOpenAutoFill}
+                  onOpenMailMerge={onOpenMailMerge}
                   {...commonProps}
                 />
               )}

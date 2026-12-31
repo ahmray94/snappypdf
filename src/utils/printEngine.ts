@@ -20,6 +20,7 @@ export interface PrintSettings {
   orientation: PrintOrientation;
   fitMode: PrintFitMode;
   pagesPerSheet: 1 | 2 | 4;
+  bookletMode: boolean;
   sheetBorders: boolean;
   colorMode: PrintColorMode;
   includeAnnotations: boolean;
@@ -35,6 +36,7 @@ export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
   orientation: "auto",
   fitMode: "fit",
   pagesPerSheet: 1,
+  bookletMode: false,
   sheetBorders: true,
   colorMode: "color",
   includeAnnotations: true,
@@ -74,6 +76,7 @@ export function savePrintPrefs(settings: PrintSettings): void {
         orientation: settings.orientation,
         fitMode: settings.fitMode,
         pagesPerSheet: settings.pagesPerSheet,
+        bookletMode: settings.bookletMode,
         sheetBorders: settings.sheetBorders,
         colorMode: settings.colorMode,
         includeAnnotations: settings.includeAnnotations,
@@ -129,8 +132,39 @@ export function resolvePrintPageIndices(
   return base;
 }
 
-export function chunkPagesIntoSheets(pageIndices: number[], pagesPerSheet: 1 | 2 | 4): number[][] {
-  const out: number[][] = [];
+/**
+ * Builds folded saddle-stitch booklet spreads padded with null blanks to a multiple of 4.
+ * Sheet 1 front: [last, first], Sheet 1 back: [second, second-to-last], etc.
+ */
+export function buildBookletSheets(
+  pageIndices: number[]
+): Array<[number | null, number | null]> {
+  if (pageIndices.length === 0) return [];
+  const padded: Array<number | null> = [...pageIndices];
+  while (padded.length % 4 !== 0) {
+    padded.push(null);
+  }
+  const total = padded.length;
+  const spreads: Array<[number | null, number | null]> = [];
+  const sheetCount = total / 4;
+  for (let s = 0; s < sheetCount; s++) {
+    // Front of physical sheet
+    spreads.push([padded[total - 1 - 2 * s], padded[2 * s]]);
+    // Back of physical sheet
+    spreads.push([padded[2 * s + 1], padded[total - 2 - 2 * s]]);
+  }
+  return spreads;
+}
+
+export function chunkPagesIntoSheets(
+  pageIndices: number[],
+  pagesPerSheet: 1 | 2 | 4,
+  bookletMode = false
+): Array<Array<number | null>> {
+  if (bookletMode) {
+    return buildBookletSheets(pageIndices);
+  }
+  const out: Array<Array<number | null>> = [];
   for (let i = 0; i < pageIndices.length; i += pagesPerSheet) {
     out.push(pageIndices.slice(i, i + pagesPerSheet));
   }

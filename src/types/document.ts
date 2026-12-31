@@ -136,12 +136,37 @@ export interface CellStyle {
   numFormat?: CellNumberFormat;
 }
 
+export type CondFormatOp = "lt" | "gt" | "eq" | "between" | "contains" | "neg";
+
+export interface SheetCondFormatRule {
+  id: string;
+  range: string; // e.g. "B2:E50"
+  op: CondFormatOp;
+  value: string;
+  value2?: string;
+  bg: string;
+  color: string;
+  bold?: boolean;
+}
+
+export type SheetChartKind = "bar" | "line" | "pie";
+
+export interface SheetChartSpec {
+  id: string;
+  title: string;
+  kind: SheetChartKind;
+  labelRange: string; // e.g. "A2:A10"
+  valueRange: string; // e.g. "B2:B10"
+}
+
 export interface SheetData {
   name: string;
   rows: string[][];
   colWidths?: number[];
   styles?: Record<string, CellStyle>; // key: `${r}:${c}`
   freezeHeader?: boolean;
+  condFormats?: SheetCondFormatRule[];
+  charts?: SheetChartSpec[];
 }
 
 export interface RecentFile {

@@ -1,4 +1,9 @@
-import { CellNumberFormat, SheetData } from "../types/document";
+import {
+  CellNumberFormat,
+  CellStyle,
+  SheetChartSpec,
+  SheetData,
+} from "../types/document";
 
 export const MIN_SHEET_ROWS = 35;
 export const MIN_SHEET_COLS = 14;
@@ -88,6 +93,66 @@ function stripQuotes(s: string): string {
     return t.slice(1, -1);
   }
   return t;
+}
+
+export interface RangeBounds {
+  r0: number;
+  r1: number;
+  c0: number;
+  c1: number;
+}
+
+export function parseRangeBounds(sheet: SheetData, rangeStr: string): RangeBounds | null {
+  const parts = rangeStr.trim().split(":").map((s) => s.trim());
+  const a = parseCellRef(parts[0]);
+  const b = parts.length === 2 ? parseCellRef(parts[1]) : a;
+  if (!a || !b) return null;
+  const sheetMaxR = Math.max(0, sheet.rows.length - 1);
+  let sheetMaxC = 0;
+  for (let i = 0; i < sheet.rows.length; i++) {
+    const len = sheet.rows[i]?.length ?? 0;
+    if (len - 1 > sheetMaxC) sheetMaxC = len - 1;
+  }
+  const r0 = Math.max(0, Math.min(a.r, b.r));
+  const r1 = Math.min(Math.max(a.r, b.r), sheetMaxR);
+  const c0 = Math.max(0, Math.min(a.c, b.c));
+  const c1 = Math.min(Math.max(a.c, b.c), sheetMaxC);
+  if (r0 > r1 || c0 > c1) return null;
+  return { r0, r1, c0, c1 };
+}
+
+function isFormulaErrorValue(val: string): boolean {
+  return (
+    val === "#REF!" ||
+    val === "#DIV/0!" ||
+    val === "#VALUE!" ||
+    val === "#NAME?" ||
+    val === "#N/A" ||
+    val === "#NUM!" ||
+    val === "#ERR"
+  );
+}
+
+function valuesEqualLoose(a: string, b: string): boolean {
+  const na = Number(a);
+  const nb = Number(b);
+  if (a.trim() !== "" && b.trim() !== "" && !isNaN(na) && !isNaN(nb)) {
+    return na === nb;
+  }
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+function parseDateSafe(raw: string): Date | null {
+  const t = raw.trim();
+  if (!t) return null;
+  const iso = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) {
+    const d = new Date(Date.UTC(parseInt(iso[1], 10), parseInt(iso[2], 10) - 1, parseInt(iso[3], 10)));
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const ms = Date.parse(t);
+  if (isNaN(ms)) return null;
+  return new Date(ms);
 }
 
 function matchesCriteria(cellVal: string, criteriaRaw: string): boolean {
@@ -302,6 +367,164 @@ function evaluateFormulaExpr(
       if (fn === "INT" && rawArgs.length >= 1) {
         const val = Number(evaluateFormulaExpr(sheet, rawArgs[0], depth + 1, cache, visiting));
         return isNaN(val) ? "#VALUE!" : String(Math.floor(val));
+      }
+      if (fn === "ROUNDUP" && rawArgs.length >= 1) {
+        const val = Number(evaluateFormulaExpr(sheet, rawArgs[0], depth + 1, cache, visiting));
+        const digits = rawArgs[1]
+          ? parseInt(evaluateFormulaExpr(sheet, rawArgs[1], depth + 1, cache, visiting), 10)
+          : 0;
+        if (isNaN(val)) return "#VALUE!";
+        const f = Math.pow(10, isNaN(digits) ? 0 : digits);
+        return String((val >= 0 ? Math.ceil(val * f) : Math.floor(val * f)) / f);
+      }
+      if (fn === "ROUNDDOWN" && rawArgs.length >= 1) {
+        const val = Number(evaluateFormulaExpr(sheet, rawArgs[0], depth + 1, cache, visiting));
+        const digits = rawArgs[1]
+          ? parseInt(evaluateFormulaExpr(sheet, rawArgs[1], depth + 1, cache, visiting), 10)
+          : 0;
+        if (isNaN(val)) return "#VALUE!";
+        const f = Math.pow(10, isNaN(digits) ? 0 : digits);
+        return String((val >= 0 ? Math.floor(val * f) : Math.ceil(val * f)) / f);
+      }
+      if (fn === "IFERROR" && rawArgs.length >= 2) {
+        const res = evaluateFormulaExpr(sheet, rawArgs[0], depth + 1, cache, visiting);
+        return isFormulaErrorValue(res)
+          ? evaluateFormulaExpr(sheet, rawArgs[1], depth + 1, cache, visiting)
+          : res;
+      }
+      if (fn === "IFNA" && rawArgs.length >= 2) {
+        const res = evaluateFormulaExpr(sheet, rawArgs[0], depth + 1, cache, visiting);
+        return res === "#N/A"
+          ? evaluateFormulaExpr(sheet, rawArgs[1], depth + 1, cache, visiting)
+          : res;
+      }
+      if (fn === "VLOOKUP" && rawArgs.length >= 3) {
+        const needle = evaluateFormulaExpr(sheet, rawArgs[0], depth + 1, cache, visiting);
+        const bounds = parseRangeBounds(sheet, rawArgs[1]);
+        const colIdx = parseInt(
+          evaluateFormulaExpr(sheet, rawArgs[2], depth + 1, cache, visiting),
+          10
+        );
+        if (!bounds || isNaN(colIdx) || colIdx < 1 || bounds.c0 + colIdx - 1 > bounds.c1) {
+          return "#REF!";
+        }
+        const approxRaw = rawArgs[3]
+          ? evaluateFormulaExpr(sheet, rawArgs[3], depth + 1, cache, visiting).trim().toLowerCase()
+          : "true";
+        const exact = approxRaw === "false" || approxRaw === "0";
+        const retCol = bounds.c0 + colIdx - 1;
+
+        if (exact) {
+          for (let rr = bounds.r0; rr <= bounds.r1; rr++) {
+            const keyVal = getCellRawEval(rr, bounds.c0);
+            if (valuesEqualLoose(keyVal, needle)) {
+              return getCellRawEval(rr, retCol);
+            }
+          }
+          return "#N/A";
+        }
+        // Approximate match (last row <= needle)
+        const nNeedle = Number(needle);
+        const isNum = needle.trim() !== "" && !isNaN(nNeedle);
+        let bestRow = -1;
+        for (let rr = bounds.r0; rr <= bounds.r1; rr++) {
+          const kv = getCellRawEval(rr, bounds.c0);
+          if (isNum) {
+            const nk = Number(kv);
+            if (kv.trim() !== "" && !isNaN(nk) && nk <= nNeedle) bestRow = rr;
+          } else if (kv.toLowerCase() <= needle.toLowerCase()) {
+            bestRow = rr;
+          }
+        }
+        return bestRow >= 0 ? getCellRawEval(bestRow, retCol) : "#N/A";
+      }
+      if (fn === "XLOOKUP" && rawArgs.length >= 3) {
+        const needle = evaluateFormulaExpr(sheet, rawArgs[0], depth + 1, cache, visiting);
+        const lookupVals = expandRangeCells(rawArgs[1]);
+        const returnVals = expandRangeCells(rawArgs[2]);
+        for (let i = 0; i < lookupVals.length; i++) {
+          if (valuesEqualLoose(lookupVals[i], needle)) {
+            return returnVals[i] ?? "";
+          }
+        }
+        return rawArgs[3] !== undefined
+          ? evaluateFormulaExpr(sheet, rawArgs[3], depth + 1, cache, visiting)
+          : "#N/A";
+      }
+      if (fn === "MATCH" && rawArgs.length >= 2) {
+        const needle = evaluateFormulaExpr(sheet, rawArgs[0], depth + 1, cache, visiting);
+        const vals = expandRangeCells(rawArgs[1]);
+        for (let i = 0; i < vals.length; i++) {
+          if (valuesEqualLoose(vals[i], needle)) {
+            return String(i + 1);
+          }
+        }
+        return "#N/A";
+      }
+      if (fn === "INDEX" && rawArgs.length >= 2) {
+        const bounds = parseRangeBounds(sheet, rawArgs[0]);
+        if (!bounds) return "#REF!";
+        const rNum = parseInt(
+          evaluateFormulaExpr(sheet, rawArgs[1], depth + 1, cache, visiting),
+          10
+        );
+        const cNum = rawArgs[2]
+          ? parseInt(evaluateFormulaExpr(sheet, rawArgs[2], depth + 1, cache, visiting), 10)
+          : 1;
+        if (isNaN(rNum) || isNaN(cNum) || rNum < 1 || cNum < 1) return "#REF!";
+        const targetR = bounds.r0 + rNum - 1;
+        const targetC = bounds.c0 + cNum - 1;
+        if (targetR > bounds.r1 || targetC > bounds.c1) return "#REF!";
+        return getCellRawEval(targetR, targetC);
+      }
+      if (fn === "COUNTIFS" && rawArgs.length >= 2) {
+        const pairs: Array<{ vals: string[]; crit: string }> = [];
+        for (let i = 0; i + 1 < rawArgs.length; i += 2) {
+          pairs.push({
+            vals: expandRangeCells(rawArgs[i]),
+            crit: evaluateFormulaExpr(sheet, rawArgs[i + 1], depth + 1, cache, visiting),
+          });
+        }
+        const len = pairs[0]?.vals.length || 0;
+        let count = 0;
+        for (let idx = 0; idx < len; idx++) {
+          if (pairs.every((p) => matchesCriteria(p.vals[idx] ?? "", p.crit))) count++;
+        }
+        return String(count);
+      }
+      if (fn === "SUMIFS" && rawArgs.length >= 3) {
+        const sumVals = expandRangeCells(rawArgs[0]);
+        const pairs: Array<{ vals: string[]; crit: string }> = [];
+        for (let i = 1; i + 1 < rawArgs.length; i += 2) {
+          pairs.push({
+            vals: expandRangeCells(rawArgs[i]),
+            crit: evaluateFormulaExpr(sheet, rawArgs[i + 1], depth + 1, cache, visiting),
+          });
+        }
+        let total = 0;
+        for (let idx = 0; idx < sumVals.length; idx++) {
+          if (pairs.every((p) => matchesCriteria(p.vals[idx] ?? "", p.crit))) {
+            const n = Number(sumVals[idx]);
+            if (!isNaN(n)) total += n;
+          }
+        }
+        return String(Number(total.toFixed(6)));
+      }
+      if (fn === "DAYS" && rawArgs.length >= 2) {
+        const endD = parseDateSafe(evaluateFormulaExpr(sheet, rawArgs[0], depth + 1, cache, visiting));
+        const startD = parseDateSafe(evaluateFormulaExpr(sheet, rawArgs[1], depth + 1, cache, visiting));
+        if (!endD || !startD) return "#VALUE!";
+        return String(Math.round((endD.getTime() - startD.getTime()) / 86400000));
+      }
+      if (fn === "EDATE" && rawArgs.length >= 2) {
+        const startD = parseDateSafe(evaluateFormulaExpr(sheet, rawArgs[0], depth + 1, cache, visiting));
+        const months = parseInt(
+          evaluateFormulaExpr(sheet, rawArgs[1], depth + 1, cache, visiting),
+          10
+        );
+        if (!startD || isNaN(months)) return "#VALUE!";
+        const out = new Date(Date.UTC(startD.getUTCFullYear(), startD.getUTCMonth() + months, startD.getUTCDate()));
+        return out.toISOString().slice(0, 10);
       }
       if (fn === "IF" && rawArgs.length >= 2) {
         const ok = evalCondition(rawArgs[0]);
@@ -566,4 +789,93 @@ export function evaluateAndFormatSheetCell(
   const evaluated = evaluateSheetCell(sheet, r, c, 0, cache);
   const style = sheet.styles?.[`${r}:${c}`];
   return formatCellDisplay(evaluated, style?.numFormat);
+}
+
+/**
+ * Evaluates all Conditional Formatting rules matching cell (r, c) and returns the first winning override style.
+ */
+export function evaluateCondFormatForCell(
+  sheet: SheetData,
+  r: number,
+  c: number,
+  evaluatedVal: string
+): Partial<CellStyle> | null {
+  const rules = sheet.condFormats;
+  if (!rules || rules.length === 0) return null;
+
+  for (const rule of rules) {
+    const bounds = parseRangeBounds(sheet, rule.range);
+    if (!bounds) continue;
+    if (r < bounds.r0 || r > bounds.r1 || c < bounds.c0 || c > bounds.c1) continue;
+
+    const numVal = Number(evaluatedVal.replace(/[$,%\s,]/g, ""));
+    const isNum = evaluatedVal.trim() !== "" && !isNaN(numVal);
+    const v1 = Number(rule.value);
+    const v2 = rule.value2 !== undefined ? Number(rule.value2) : NaN;
+    let matched = false;
+
+    if (rule.op === "neg") {
+      matched = isNum && numVal < 0;
+    } else if (rule.op === "lt") {
+      matched = isNum && !isNaN(v1) && numVal < v1;
+    } else if (rule.op === "gt") {
+      matched = isNum && !isNaN(v1) && numVal > v1;
+    } else if (rule.op === "between") {
+      matched = isNum && !isNaN(v1) && !isNaN(v2) && numVal >= Math.min(v1, v2) && numVal <= Math.max(v1, v2);
+    } else if (rule.op === "eq") {
+      matched = valuesEqualLoose(evaluatedVal, rule.value);
+    } else if (rule.op === "contains") {
+      matched = rule.value.trim() !== "" && evaluatedVal.toLowerCase().includes(rule.value.trim().toLowerCase());
+    }
+
+    if (matched) {
+      return {
+        bg: rule.bg,
+        color: rule.color,
+        bold: rule.bold,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts labeled numeric series points for Bar, Line, or Pie charts from a SheetData object.
+ */
+export function extractChartSeries(
+  sheet: SheetData,
+  spec: SheetChartSpec,
+  evaluatedGrid?: string[][]
+): Array<{ label: string; value: number }> {
+  const valBounds = parseRangeBounds(sheet, spec.valueRange);
+  if (!valBounds) return [];
+  const lblBounds = spec.labelRange ? parseRangeBounds(sheet, spec.labelRange) : null;
+  const cache = evaluatedGrid ? undefined : new Map<string, string>();
+
+  const readEval = (rr: number, cc: number): string =>
+    evaluatedGrid ? (evaluatedGrid[rr]?.[cc] ?? "") : evaluateSheetCell(sheet, rr, cc, 0, cache);
+
+  const out: Array<{ label: string; value: number }> = [];
+  let idx = 0;
+  for (let r = valBounds.r0; r <= valBounds.r1; r++) {
+    for (let c = valBounds.c0; c <= valBounds.c1; c++) {
+      const rawVal = readEval(r, c).replace(/[$,\s]/g, "");
+      const num = parseFloat(rawVal);
+      if (isNaN(num)) {
+        idx++;
+        continue;
+      }
+      let label = `Item ${idx + 1}`;
+      if (lblBounds) {
+        const lr = Math.min(lblBounds.r1, lblBounds.r0 + (r - valBounds.r0));
+        const lc = Math.min(lblBounds.c1, lblBounds.c0 + (c - valBounds.c0));
+        const candidate = readEval(lr, lc).trim();
+        if (candidate) label = candidate;
+      }
+      out.push({ label, value: num });
+      idx++;
+      if (out.length >= 24) return out;
+    }
+  }
+  return out;
 }

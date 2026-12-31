@@ -12,6 +12,7 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  BookMarked,
   Calendar,
   ChevronDown,
   ChevronUp,
@@ -24,9 +25,11 @@ import {
   Link2,
   List,
   ListOrdered,
+  Mail,
   Maximize2,
   Minus,
   Palette,
+  PanelTop,
   Quote,
   Redo2,
   RemoveFormatting,
@@ -43,9 +46,22 @@ import {
 } from "lucide-react";
 import { DocumentTab } from "../types/document";
 import { EditorHandle } from "../types/editor";
-import { docxBytesToHtml, htmlToDocxBytes, sanitizeDocumentHtml } from "../utils/docxIO";
+import {
+  DEFAULT_WORD_HEADER_FOOTER,
+  WordHeaderFooterConfig,
+  WordPageNumFormat,
+  WordPageNumPos,
+  docxBytesToHtml,
+  extractDocxHeaderFooter,
+  getEffectiveHeaderFooterSlots,
+  htmlToDocxBytes,
+  resolveHeaderFooterSlotText,
+  sanitizeDocumentHtml,
+} from "../utils/docxIO";
 import { wordHtmlToPdfBytes } from "../utils/pdfExport";
 import { formatTodayLong, loadAutoFillProfile } from "../utils/templatesAndAutofill";
+import { snippetTextToHtml } from "../utils/snippetsVault";
+import { SnippetsModal } from "./SnippetsModal";
 import {
   AUTOCOMPLETE_WORD_FORMS,
   AutoCompleteWordFormId,
@@ -63,6 +79,7 @@ interface WordEditorProps {
   onOpenNewPdfTab: (title: string, bytes: Uint8Array) => void;
   onOpenNewWordTab?: (title: string, html: string) => void;
   onOpenAutoFill?: () => void;
+  onOpenMailMerge?: (ctx: { html: string; title: string; headerFooter?: WordHeaderFooterConfig }) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -111,6 +128,7 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
       onOpenNewPdfTab,
       onOpenNewWordTab,
       onOpenAutoFill,
+      onOpenMailMerge,
       onNotify,
     },
     ref
@@ -144,6 +162,13 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
     const [formsMenuPos, setFormsMenuPos] = useState<{ top: number; left: number } | null>(null);
     const [lineSpacing, setLineSpacing] = useState("1.6");
     const [widePage, setWidePage] = useState(false);
+
+    // Header / Footer & Snippets state
+    const [headerFooter, setHeaderFooter] = useState<WordHeaderFooterConfig>(() => ({
+      ...DEFAULT_WORD_HEADER_FOOTER,
+    }));
+    const [showHfBar, setShowHfBar] = useState(false);
+    const [showSnippets, setShowSnippets] = useState(false);
 
     const countTimerRef = useRef<number | null>(null);
 
@@ -210,6 +235,12 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
           if (editorRef.current) {
             editorRef.current.innerHTML = sanitizeDocumentHtml(html);
             updateCountsNow();
+          }
+          if (tab.bytes.length > 0 && !tab.initialHtml) {
+            const extractedHf = await extractDocxHeaderFooter(tab.bytes);
+            if (alive && extractedHf) {
+              setHeaderFooter(extractedHf);
+            }
           }
         } catch (err) {
           onNotify(`Could not open Word file: ${String(err)}`);
@@ -591,7 +622,7 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
       async (saveAs = false) => {
         try {
           const html = editorRef.current?.innerHTML || "<p></p>";
-          const bytes = await htmlToDocxBytes(html);
+          const bytes = await htmlToDocxBytes(html, headerFooter);
           let targetPath = saveAs ? null : tab.path;
           // Force Save As .docx when opened from .dotx/.docm/.dotm so templates & macros are never overwritten
           if (targetPath && !/\.docx$/i.test(targetPath)) {
@@ -611,20 +642,45 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
           onNotify(`Save failed: ${String(err)}`);
         }
       },
-      [tab.path, tab.title, onUpdateTabMeta, onNotify]
+      [tab.path, tab.title, headerFooter, onUpdateTabMeta, onNotify]
     );
 
     const handleExportPdf = useCallback(async () => {
       try {
         const html = editorRef.current?.innerHTML || "<p></p>";
         const base = tab.title.replace(/\.(docx|dotx|docm|dotm)$/i, "");
-        const pdfBytes = await wordHtmlToPdfBytes(html, base);
+        const pdfBytes = await wordHtmlToPdfBytes(html, base, headerFooter);
         onOpenNewPdfTab(`${base}.pdf`, pdfBytes);
         onNotify("Converted Word document to PDF in a new tab!");
       } catch (err) {
         onNotify(`PDF export failed: ${String(err)}`);
       }
-    }, [tab.title, onOpenNewPdfTab, onNotify]);
+    }, [tab.title, headerFooter, onOpenNewPdfTab, onNotify]);
+
+    const applyProfileToHeaderFooter = () => {
+      const p = loadAutoFillProfile();
+      const company = p.company.trim() || tab.title.replace(/\.(docx|dotx|docm|dotm)$/i, "");
+      const rightInfo = [p.phone.trim(), p.email.trim()].filter(Boolean).join("  •  ");
+      setHeaderFooter((prev) => ({
+        ...prev,
+        enabled: true,
+        headerLeft: company,
+        headerRight: formatTodayLong(),
+        footerLeft: rightInfo || prev.footerLeft || "Confidential",
+        showPageNumbers: true,
+      }));
+      onMarkDirty(true);
+      onNotify("Filled header & footer from your Office Profile.");
+    };
+
+    const insertSnippetText = (text: string) => {
+      restoreSelection();
+      const html = snippetTextToHtml(text);
+      if (html) {
+        exec("insertHTML", html);
+        onNotify("Inserted snippet.");
+      }
+    };
 
     useImperativeHandle(
       ref,
@@ -838,6 +894,36 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
             >
               <Wand2 size={14} /> Auto-Fill
             </button>
+            <div className="divider-v" />
+            <button
+              className={`icon-btn ${showHfBar || headerFooter.enabled ? "active" : ""}`}
+              onClick={() => setShowHfBar((s) => !s)}
+              title="Header, Footer & Automatic Page Numbers (saved to .docx & PDF)"
+            >
+              <PanelTop size={14} /> Header/Footer
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => setShowSnippets(true)}
+              title="Insert Reusable Clause or Text Snippet"
+            >
+              <BookMarked size={14} /> Snippets
+            </button>
+            {onOpenMailMerge && (
+              <button
+                className="icon-btn"
+                onClick={() =>
+                  onOpenMailMerge({
+                    html: editorRef.current?.innerHTML || "<p></p>",
+                    title: tab.title,
+                    headerFooter,
+                  })
+                }
+                title="Mail Merge this Word document with an Excel or CSV list"
+              >
+                <Mail size={14} /> Merge
+              </button>
+            )}
           </div>
 
           <div className="subbar-group" style={{ flexShrink: 0 }}>
@@ -898,6 +984,165 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
                 <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>{form.subtitle}</span>
               </button>
             ))}
+            <div style={{ height: 1, background: "var(--border)", margin: "5px 6px" }} />
+            <button
+              className="tools-dropdown-item"
+              style={{ flexDirection: "column", alignItems: "flex-start", gap: 1, padding: "5px 9px" }}
+              onClick={() => handleInsertFormBlock("{{FieldName}}")}
+            >
+              <span style={{ fontSize: 12, fontWeight: 600 }}>Insert {"{{MergeField}}"}</span>
+              <span style={{ fontSize: 10.5, color: "var(--text-muted)" }}>Placeholder for Excel/CSV Mail Merge</span>
+            </button>
+          </div>
+        )}
+
+        {/* Collapsible Word Header / Footer & Page Numbers Bar */}
+        {showHfBar && (
+          <div className="word-hf-bar">
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={headerFooter.enabled}
+                  onChange={(e) => {
+                    setHeaderFooter((prev) => ({ ...prev, enabled: e.target.checked }));
+                    onMarkDirty(true);
+                  }}
+                />
+                Enable Header &amp; Footer (saves to .docx &amp; PDF)
+              </label>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ height: 24, fontSize: 11 }}
+                  onClick={applyProfileToHeaderFooter}
+                >
+                  <Wand2 size={12} /> Use My Profile
+                </button>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={headerFooter.showPageNumbers}
+                    onChange={(e) => {
+                      setHeaderFooter((prev) => ({ ...prev, enabled: true, showPageNumbers: e.target.checked }));
+                      onMarkDirty(true);
+                    }}
+                  />
+                  Page #
+                </label>
+                <select
+                  className="subbar-select"
+                  style={{ width: 112, height: 24, fontSize: 11 }}
+                  value={headerFooter.pageNumberPosition}
+                  onChange={(e) => {
+                    setHeaderFooter((prev) => ({
+                      ...prev,
+                      enabled: true,
+                      pageNumberPosition: e.target.value as WordPageNumPos,
+                    }));
+                    onMarkDirty(true);
+                  }}
+                >
+                  <option value="footer-right">Footer Right</option>
+                  <option value="footer-center">Footer Center</option>
+                  <option value="footer-left">Footer Left</option>
+                  <option value="header-right">Header Right</option>
+                </select>
+                <select
+                  className="subbar-select"
+                  style={{ width: 102, height: 24, fontSize: 11 }}
+                  value={headerFooter.pageNumberFormat}
+                  onChange={(e) => {
+                    setHeaderFooter((prev) => ({
+                      ...prev,
+                      enabled: true,
+                      pageNumberFormat: e.target.value as WordPageNumFormat,
+                    }));
+                    onMarkDirty(true);
+                  }}
+                >
+                  <option value="page-of">Page 1 of N</option>
+                  <option value="page-only">Page 1</option>
+                  <option value="number-only">1</option>
+                </select>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={headerFooter.differentFirstPage}
+                    onChange={(e) => {
+                      setHeaderFooter((prev) => ({ ...prev, differentFirstPage: e.target.checked }));
+                      onMarkDirty(true);
+                    }}
+                  />
+                  Skip Page 1
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={headerFooter.showDividerLine}
+                    onChange={(e) => {
+                      setHeaderFooter((prev) => ({ ...prev, showDividerLine: e.target.checked }));
+                      onMarkDirty(true);
+                    }}
+                  />
+                  Divider
+                </label>
+                <button className="mini-icon-btn" onClick={() => setShowHfBar(false)} title="Hide Header/Footer Bar">
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+            <div className="word-hf-inputs">
+              <input
+                placeholder="Header Left (e.g. Company Name)"
+                value={headerFooter.headerLeft}
+                onChange={(e) => {
+                  setHeaderFooter((prev) => ({ ...prev, enabled: true, headerLeft: e.target.value }));
+                  onMarkDirty(true);
+                }}
+              />
+              <input
+                placeholder="Header Center"
+                value={headerFooter.headerCenter}
+                onChange={(e) => {
+                  setHeaderFooter((prev) => ({ ...prev, enabled: true, headerCenter: e.target.value }));
+                  onMarkDirty(true);
+                }}
+              />
+              <input
+                placeholder="Header Right (e.g. Date)"
+                value={headerFooter.headerRight}
+                onChange={(e) => {
+                  setHeaderFooter((prev) => ({ ...prev, enabled: true, headerRight: e.target.value }));
+                  onMarkDirty(true);
+                }}
+              />
+              <input
+                placeholder="Footer Left (e.g. Confidential)"
+                value={headerFooter.footerLeft}
+                onChange={(e) => {
+                  setHeaderFooter((prev) => ({ ...prev, enabled: true, footerLeft: e.target.value }));
+                  onMarkDirty(true);
+                }}
+              />
+              <input
+                placeholder="Footer Center"
+                value={headerFooter.footerCenter}
+                onChange={(e) => {
+                  setHeaderFooter((prev) => ({ ...prev, enabled: true, footerCenter: e.target.value }));
+                  onMarkDirty(true);
+                }}
+              />
+              <input
+                placeholder="Footer Right (use {page} / {total})"
+                value={headerFooter.footerRight}
+                onChange={(e) => {
+                  setHeaderFooter((prev) => ({ ...prev, enabled: true, footerRight: e.target.value }));
+                  onMarkDirty(true);
+                }}
+              />
+            </div>
           </div>
         )}
 
@@ -1010,22 +1255,69 @@ export const WordEditor = forwardRef<EditorHandle, WordEditorProps>(
               Opening document...
             </div>
           )}
-          <div
-            ref={editorRef}
-            className={`word-paper ${widePage ? "wide" : ""}`}
-            style={{ lineHeight: lineSpacing }}
-            contentEditable
-            suppressContentEditableWarning
-            onPaste={handlePaste}
-            onClick={handleEditorClick}
-            onMouseUp={detectSelectionContext}
-            onKeyUp={detectSelectionContext}
-            onInput={() => {
-              onMarkDirty(true);
-              updateCounts();
-            }}
-          />
+          <div className={`word-paper-stack ${widePage ? "wide" : ""}`}>
+            {headerFooter.enabled && (() => {
+              const { header } = getEffectiveHeaderFooterSlots(headerFooter);
+              const l = resolveHeaderFooterSlotText(header[0], 1, estPages);
+              const c = resolveHeaderFooterSlotText(header[1], 1, estPages);
+              const r = resolveHeaderFooterSlotText(header[2], 1, estPages);
+              if (!l && !c && !r) return null;
+              return (
+                <div
+                  className={`word-paper-hf-preview top ${headerFooter.showDividerLine ? "with-line" : ""}`}
+                  onClick={() => setShowHfBar(true)}
+                  title="Click to edit Header"
+                >
+                  <span>{l}</span>
+                  <span>{c}</span>
+                  <span>{r}</span>
+                </div>
+              );
+            })()}
+            <div
+              ref={editorRef}
+              className={`word-paper ${widePage ? "wide" : ""}`}
+              style={{ lineHeight: lineSpacing }}
+              contentEditable
+              suppressContentEditableWarning
+              onPaste={handlePaste}
+              onClick={handleEditorClick}
+              onMouseUp={detectSelectionContext}
+              onKeyUp={detectSelectionContext}
+              onInput={() => {
+                onMarkDirty(true);
+                updateCounts();
+              }}
+            />
+            {headerFooter.enabled && (() => {
+              const { footer } = getEffectiveHeaderFooterSlots(headerFooter);
+              const l = resolveHeaderFooterSlotText(footer[0], 1, estPages);
+              const c = resolveHeaderFooterSlotText(footer[1], 1, estPages);
+              const r = resolveHeaderFooterSlotText(footer[2], 1, estPages);
+              if (!l && !c && !r) return null;
+              return (
+                <div
+                  className={`word-paper-hf-preview bottom ${headerFooter.showDividerLine ? "with-line" : ""}`}
+                  onClick={() => setShowHfBar(true)}
+                  title="Click to edit Footer"
+                >
+                  <span>{l}</span>
+                  <span>{c}</span>
+                  <span>{r}</span>
+                </div>
+              );
+            })()}
+          </div>
         </div>
+
+        {showSnippets && (
+          <SnippetsModal
+            insertLabel="Insert"
+            onInsertSnippet={(text) => insertSnippetText(text)}
+            onNotify={onNotify}
+            onClose={() => setShowSnippets(false)}
+          />
+        )}
 
         {/* Clean Status Bar */}
         <div className="editor-statusbar">

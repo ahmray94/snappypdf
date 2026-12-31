@@ -13,6 +13,7 @@ import {
   AlignRight,
   ArrowDownAZ,
   ArrowUpZA,
+  BarChart3,
   Bold,
   ChevronDown,
   ChevronUp,
@@ -31,11 +32,19 @@ import {
   Rows3,
   Search,
   Snowflake,
+  Sparkles,
   Trash2,
   Undo2,
   X,
 } from "lucide-react";
-import { CellStyle, DocumentTab, SheetData } from "../types/document";
+import {
+  CellStyle,
+  CondFormatOp,
+  DocumentTab,
+  SheetChartKind,
+  SheetCondFormatRule,
+  SheetData,
+} from "../types/document";
 import { EditorHandle } from "../types/editor";
 import {
   DEFAULT_COL_WIDTH,
@@ -48,6 +57,8 @@ import {
   sheetsToXlsxBytes,
   xlsxBytesToSheets,
 } from "../utils/xlsxIO";
+import { evaluateCondFormatForCell } from "../utils/sheetCore";
+import { ExcelChartPanel } from "./ExcelChartPanel";
 import { sheetsToPdfBytes } from "../utils/pdfExport";
 import { getExtension, pickSaveFile, writeFileBytes } from "../utils/tauriBridge";
 
@@ -72,6 +83,8 @@ function cloneSheets(sheets: SheetData[]): SheetData[] {
     colWidths: s.colWidths ? [...s.colWidths] : undefined,
     styles: s.styles ? { ...s.styles } : {},
     freezeHeader: s.freezeHeader,
+    condFormats: s.condFormats ? s.condFormats.map((cf) => ({ ...cf })) : undefined,
+    charts: s.charts ? s.charts.map((ch) => ({ ...ch })) : undefined,
   }));
 }
 
@@ -126,6 +139,11 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
     const [replaceQuery, setReplaceQuery] = useState("");
     const [searchMatches, setSearchMatches] = useState<CellPos[]>([]);
     const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+    // Conditional formatting popover
+    const [showCondPop, setShowCondPop] = useState(false);
+    const [condThreshold, setCondThreshold] = useState("100");
+    const [condContains, setCondContains] = useState("Overdue");
 
     // Column resize drag state & row virtualization viewport tracking
     const resizeRef = useRef<{ col: number; startX: number; startW: number } | null>(null);
@@ -890,6 +908,93 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
       ensureRowVisible(selStart.r);
     }, [selStart.r, ensureRowVisible]);
 
+    const addCondRule = (op: CondFormatOp, value: string, bg: string, color: string, bold = true) => {
+      const rule: SheetCondFormatRule = {
+        id: `cf-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        range: cellRefLabel,
+        op,
+        value,
+        bg,
+        color,
+        bold,
+      };
+      commitMutation((prev) =>
+        prev.map((sh, idx) =>
+          idx === activeSheetIdx ? { ...sh, condFormats: [...(sh.condFormats || []), rule] } : sh
+        )
+      );
+      onNotify(`Added conditional format on ${cellRefLabel}`);
+    };
+
+    const removeCondRule = (ruleId: string) => {
+      commitMutation((prev) =>
+        prev.map((sh, idx) =>
+          idx === activeSheetIdx
+            ? { ...sh, condFormats: (sh.condFormats || []).filter((r) => r.id !== ruleId) }
+            : sh
+        )
+      );
+    };
+
+    const addChartFromSelection = (kind: SheetChartKind = "bar") => {
+      let labelRange = "";
+      let valueRange = cellRefLabel;
+      if (maxC > minC) {
+        labelRange = `${colIndexToLetter(minC)}${minR + 1}:${colIndexToLetter(minC)}${maxR + 1}`;
+        valueRange = `${colIndexToLetter(minC + 1)}${minR + 1}:${colIndexToLetter(minC + 1)}${maxR + 1}`;
+      } else {
+        // Single column selected: use column A as labels if available and different
+        if (minC > 0) {
+          labelRange = `A${minR + 1}:A${maxR + 1}`;
+        }
+        valueRange = `${colIndexToLetter(minC)}${minR + 1}:${colIndexToLetter(minC)}${maxR + 1}`;
+      }
+      const chartId = `ch-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      commitMutation((prev) =>
+        prev.map((sh, idx) =>
+          idx === activeSheetIdx
+            ? {
+                ...sh,
+                charts: [
+                  ...(sh.charts || []),
+                  {
+                    id: chartId,
+                    title: `${sh.name} Chart ${(sh.charts?.length || 0) + 1}`,
+                    kind,
+                    labelRange,
+                    valueRange,
+                  },
+                ],
+              }
+            : sh
+        )
+      );
+      onNotify(`Created ${kind.toUpperCase()} chart from ${valueRange}!`);
+    };
+
+    const changeChartKind = (chartId: string, kind: SheetChartKind) => {
+      commitMutation((prev) =>
+        prev.map((sh, idx) =>
+          idx === activeSheetIdx
+            ? {
+                ...sh,
+                charts: (sh.charts || []).map((ch) => (ch.id === chartId ? { ...ch, kind } : ch)),
+              }
+            : sh
+        )
+      );
+    };
+
+    const removeChart = (chartId: string) => {
+      commitMutation((prev) =>
+        prev.map((sh, idx) =>
+          idx === activeSheetIdx
+            ? { ...sh, charts: (sh.charts || []).filter((ch) => ch.id !== chartId) }
+            : sh
+        )
+      );
+    };
+
     const renderGridRow = (r: number) => {
       const row = currentSheet.rows[r];
       if (!row) return null;
@@ -911,6 +1016,7 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
             const isEdit = editingCell?.r === r && editingCell?.c === c;
             const cellStyle = currentSheet.styles?.[`${r}:${c}`];
             const rawEvaluated = evaluatedGrid[r]?.[c] ?? rawVal;
+            const condStyle = evaluateCondFormatForCell(currentSheet, r, c, rawEvaluated);
             const displayVal = formatCellDisplay(rawEvaluated, cellStyle?.numFormat);
             const isNumeric = rawEvaluated !== "" && !isNaN(Number(rawEvaluated));
             const justify =
@@ -931,7 +1037,10 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
                 style={{
                   width: colWidths[c],
                   minWidth: colWidths[c],
-                  background: cellStyle?.bg || (isFrozenRow ? "var(--bg-subtle)" : undefined),
+                  background:
+                    condStyle?.bg ||
+                    cellStyle?.bg ||
+                    (isFrozenRow ? "var(--bg-subtle)" : undefined),
                 }}
                 onMouseDown={(e) => {
                   if (editingCell && (editingCell.r !== r || editingCell.c !== c)) {
@@ -988,9 +1097,20 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
                   <div
                     className="excel-cell-display"
                     style={{
-                      fontWeight: cellStyle?.bold !== undefined ? (cellStyle.bold ? 700 : 400) : r === 0 ? 600 : 400,
+                      fontWeight:
+                        condStyle?.bold !== undefined
+                          ? condStyle.bold
+                            ? 700
+                            : 400
+                          : cellStyle?.bold !== undefined
+                          ? cellStyle.bold
+                            ? 700
+                            : 400
+                          : r === 0
+                          ? 600
+                          : 400,
                       fontStyle: cellStyle?.italic ? "italic" : "normal",
-                      color: cellStyle?.color || undefined,
+                      color: condStyle?.color || cellStyle?.color || undefined,
                       justifyContent: justify,
                     }}
                     title={rawVal}
@@ -1155,6 +1275,21 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
             >
               <Snowflake size={14} />
             </button>
+            <div className="divider-v" />
+            <button
+              className={`icon-btn ${showCondPop ? "active" : ""}`}
+              onClick={() => setShowCondPop((s) => !s)}
+              title="Conditional Formatting (auto-highlight values in selected range)"
+            >
+              <Sparkles size={13} /> Format
+            </button>
+            <button
+              className="icon-btn"
+              onClick={() => addChartFromSelection("bar")}
+              title="Create a Bar / Line / Pie Chart from selected range (exports to PDF!)"
+            >
+              <BarChart3 size={14} /> Chart
+            </button>
           </div>
 
           <div className="subbar-group" style={{ flexShrink: 0 }}>
@@ -1255,6 +1390,83 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
             </div>
           </div>
         )}
+
+        {/* Conditional Formatting Bar */}
+        {showCondPop && (
+          <div className="excel-cond-bar">
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--accent)" }}>
+              Range {cellRefLabel}:
+            </span>
+            <button
+              className="icon-btn"
+              style={{ height: 24, fontSize: 11, color: "#b91c1c" }}
+              onClick={() => addCondRule("neg", "0", "#fee2e2", "#991b1b")}
+            >
+              Negative Red
+            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <input
+                type="number"
+                value={condThreshold}
+                onChange={(e) => setCondThreshold(e.target.value)}
+                style={{ width: 60, height: 24, fontSize: 11, padding: "0 5px", borderRadius: 5, border: "1px solid var(--border)", background: "var(--bg-surface)", userSelect: "text" }}
+              />
+              <button
+                className="icon-btn"
+                style={{ height: 24, fontSize: 11, color: "#15803d" }}
+                onClick={() => addCondRule("gt", condThreshold, "#dcfce7", "#166534")}
+              >
+                &gt; Green
+              </button>
+              <button
+                className="icon-btn"
+                style={{ height: 24, fontSize: 11, color: "#b45309" }}
+                onClick={() => addCondRule("lt", condThreshold, "#fef3c7", "#92400e")}
+              >
+                &lt; Amber
+              </button>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <input
+                type="text"
+                value={condContains}
+                onChange={(e) => setCondContains(e.target.value)}
+                placeholder="text..."
+                style={{ width: 78, height: 24, fontSize: 11, padding: "0 5px", borderRadius: 5, border: "1px solid var(--border)", background: "var(--bg-surface)", userSelect: "text" }}
+              />
+              <button
+                className="icon-btn"
+                style={{ height: 24, fontSize: 11, color: "#1d4ed8" }}
+                onClick={() => addCondRule("contains", condContains, "#dbeafe", "#1e40af")}
+              >
+                Contains Blue
+              </button>
+            </div>
+            {(currentSheet.condFormats || []).map((rule) => (
+              <span key={rule.id} className="merge-field-chip" style={{ background: rule.bg, color: rule.color, borderColor: rule.color }}>
+                {rule.range} ({rule.op} {rule.value})
+                <button
+                  type="button"
+                  style={{ border: "none", background: "transparent", cursor: "pointer", padding: "0 0 0 3px", color: "inherit", fontWeight: 700 }}
+                  onClick={() => removeCondRule(rule.id)}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+            <button className="mini-icon-btn" style={{ marginLeft: "auto" }} onClick={() => setShowCondPop(false)}>
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        {/* Active Sheet Charts */}
+        <ExcelChartPanel
+          sheet={currentSheet}
+          evaluatedGrid={evaluatedGrid}
+          onChangeKind={changeChartKind}
+          onRemoveChart={removeChart}
+        />
 
         {/* Spreadsheet Grid */}
         <div

@@ -1,16 +1,22 @@
 import mammoth from "mammoth";
+import JSZip from "jszip";
 import {
   AlignmentType,
   BorderStyle,
   Document,
   ExternalHyperlink,
+  Footer,
+  Header,
   HeadingLevel,
   ImageRun,
   Packer,
   PageBreak,
+  PageNumber,
   Paragraph,
   ParagraphChild,
   ShadingType,
+  TabStopPosition,
+  TabStopType,
   Table,
   TableCell,
   TableRow,
@@ -18,6 +24,181 @@ import {
   WidthType,
 } from "docx";
 import { sanitizeHtml } from "./htmlSanitize";
+
+export type WordPageNumPos = "footer-right" | "footer-center" | "footer-left" | "header-right";
+export type WordPageNumFormat = "page-of" | "page-only" | "number-only";
+
+export interface WordHeaderFooterConfig {
+  enabled: boolean;
+  headerLeft: string;
+  headerCenter: string;
+  headerRight: string;
+  footerLeft: string;
+  footerCenter: string;
+  footerRight: string;
+  showPageNumbers: boolean;
+  pageNumberPosition: WordPageNumPos;
+  pageNumberFormat: WordPageNumFormat;
+  differentFirstPage: boolean;
+  showDividerLine: boolean;
+}
+
+export const DEFAULT_WORD_HEADER_FOOTER: WordHeaderFooterConfig = {
+  enabled: false,
+  headerLeft: "",
+  headerCenter: "",
+  headerRight: "",
+  footerLeft: "",
+  footerCenter: "",
+  footerRight: "",
+  showPageNumbers: true,
+  pageNumberPosition: "footer-right",
+  pageNumberFormat: "page-of",
+  differentFirstPage: false,
+  showDividerLine: true,
+};
+
+export function formatWordPageNumber(
+  pageNum: number,
+  totalPages: number,
+  format: WordPageNumFormat
+): string {
+  if (format === "number-only") return String(pageNum);
+  if (format === "page-only") return `Page ${pageNum}`;
+  return `Page ${pageNum} of ${totalPages}`;
+}
+
+export function resolveHeaderFooterSlotText(
+  raw: string,
+  pageNum: number,
+  totalPages: number
+): string {
+  if (!raw) return "";
+  return raw
+    .replace(/\{page\}/gi, String(pageNum))
+    .replace(/\{total\}/gi, String(totalPages));
+}
+
+function getPageNumberTokenString(format: WordPageNumFormat): string {
+  if (format === "number-only") return "{page}";
+  if (format === "page-only") return "Page {page}";
+  return "Page {page} of {total}";
+}
+
+export function getEffectiveHeaderFooterSlots(cfg: WordHeaderFooterConfig): {
+  header: [string, string, string];
+  footer: [string, string, string];
+} {
+  const header: [string, string, string] = [
+    cfg.headerLeft.trim(),
+    cfg.headerCenter.trim(),
+    cfg.headerRight.trim(),
+  ];
+  const footer: [string, string, string] = [
+    cfg.footerLeft.trim(),
+    cfg.footerCenter.trim(),
+    cfg.footerRight.trim(),
+  ];
+
+  if (cfg.showPageNumbers) {
+    const token = getPageNumberTokenString(cfg.pageNumberFormat);
+    const appendSlot = (arr: [string, string, string], idx: 0 | 1 | 2) => {
+      arr[idx] = arr[idx] ? `${arr[idx]}  •  ${token}` : token;
+    };
+    if (cfg.pageNumberPosition === "header-right") appendSlot(header, 2);
+    else if (cfg.pageNumberPosition === "footer-left") appendSlot(footer, 0);
+    else if (cfg.pageNumberPosition === "footer-center") appendSlot(footer, 1);
+    else appendSlot(footer, 2);
+  }
+  return { header, footer };
+}
+
+function parseXmlHeaderFooterSlots(xml: string): {
+  slots: [string, string, string];
+  hasPageField: boolean;
+  hasNumPagesField: boolean;
+} {
+  const hasPageField = /<w:instrText[^>]*>[^<]*\bPAGE\b[^<]*<\/w:instrText>/i.test(xml);
+  const hasNumPagesField = /<w:instrText[^>]*>[^<]*\bNUMPAGES\b[^<]*<\/w:instrText>/i.test(xml);
+
+  // Extract inline text segments and tab breaks inside the first header/footer paragraph(s)
+  const slots: [string, string, string] = ["", "", ""];
+  let slotIdx = 0;
+  const tokenRe = /<w:tab\s*\/?>|<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(xml)) !== null) {
+    if (m[0].toLowerCase().startsWith("<w:tab")) {
+      if (slotIdx < 2) slotIdx++;
+    } else if (m[1]) {
+      const decoded = m[1]
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'");
+      slots[slotIdx] += decoded;
+    }
+  }
+  slots[0] = slots[0].trim();
+  slots[1] = slots[1].trim();
+  slots[2] = slots[2].trim();
+  return { slots, hasPageField, hasNumPagesField };
+}
+
+/**
+ * Extracts basic header/footer text and page-number presence from an existing .docx file.
+ */
+export async function extractDocxHeaderFooter(
+  bytes: Uint8Array
+): Promise<WordHeaderFooterConfig | null> {
+  if (!bytes || bytes.length === 0) return null;
+  try {
+    const zip = await JSZip.loadAsync(bytes);
+    const names = Object.keys(zip.files);
+    const headerName = names.find((n) => /^word\/header\d+\.xml$/i.test(n));
+    const footerName = names.find((n) => /^word\/footer\d+\.xml$/i.test(n));
+    if (!headerName && !footerName) return null;
+
+    const hParsed = headerName
+      ? parseXmlHeaderFooterSlots(await zip.files[headerName].async("string"))
+      : { slots: ["", "", ""] as [string, string, string], hasPageField: false, hasNumPagesField: false };
+    const fParsed = footerName
+      ? parseXmlHeaderFooterSlots(await zip.files[footerName].async("string"))
+      : { slots: ["", "", ""] as [string, string, string], hasPageField: false, hasNumPagesField: false };
+
+    const hasText =
+      hParsed.slots.some(Boolean) ||
+      fParsed.slots.some(Boolean) ||
+      hParsed.hasPageField ||
+      fParsed.hasPageField;
+    if (!hasText) return null;
+
+    const showPageNumbers = hParsed.hasPageField || fParsed.hasPageField;
+    const pageNumberPosition: WordPageNumPos = hParsed.hasPageField
+      ? "header-right"
+      : fParsed.slots[1] && !fParsed.slots[2]
+      ? "footer-center"
+      : "footer-right";
+    const pageNumberFormat: WordPageNumFormat =
+      hParsed.hasNumPagesField || fParsed.hasNumPagesField ? "page-of" : "page-only";
+
+    return {
+      ...DEFAULT_WORD_HEADER_FOOTER,
+      enabled: true,
+      headerLeft: hParsed.slots[0],
+      headerCenter: hParsed.slots[1],
+      headerRight: hParsed.slots[2],
+      footerLeft: fParsed.slots[0],
+      footerCenter: fParsed.slots[1],
+      footerRight: fParsed.slots[2],
+      showPageNumbers,
+      pageNumberPosition,
+      pageNumberFormat,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export function sanitizeDocumentHtml(rawHtml: string): string {
   return sanitizeHtml(rawHtml);
@@ -258,7 +439,56 @@ function extractParagraphChildren(
   return children;
 }
 
-export async function htmlToDocxBytes(html: string): Promise<Uint8Array> {
+function buildWordSlotRuns(text: string): TextRun[] {
+  const runs: TextRun[] = [];
+  if (!text) return runs;
+  const parts = text.split(/(\{page\}|\{total\})/gi);
+  for (const part of parts) {
+    if (!part) continue;
+    const lower = part.toLowerCase();
+    if (lower === "{page}") {
+      runs.push(new TextRun({ children: [PageNumber.CURRENT], size: 18, color: "6B7280" }));
+    } else if (lower === "{total}") {
+      runs.push(new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 18, color: "6B7280" }));
+    } else {
+      runs.push(new TextRun({ text: part, size: 18, color: "6B7280" }));
+    }
+  }
+  return runs;
+}
+
+function buildHeaderFooterParagraph(
+  slots: [string, string, string],
+  kind: "header" | "footer",
+  showDividerLine: boolean
+): Paragraph {
+  const [left, center, right] = slots;
+  const children: TextRun[] = [
+    ...buildWordSlotRuns(left),
+    new TextRun({ text: "\t", size: 18 }),
+    ...buildWordSlotRuns(center),
+    new TextRun({ text: "\t", size: 18 }),
+    ...buildWordSlotRuns(right),
+  ];
+
+  return new Paragraph({
+    tabStops: [
+      { type: TabStopType.CENTER, position: 4680 },
+      { type: TabStopType.RIGHT, position: TabStopPosition.MAX },
+    ],
+    border: showDividerLine
+      ? kind === "header"
+        ? { bottom: { color: "D1D5DB", space: 4, style: BorderStyle.SINGLE, size: 4 } }
+        : { top: { color: "D1D5DB", space: 4, style: BorderStyle.SINGLE, size: 4 } }
+      : undefined,
+    children,
+  });
+}
+
+export async function htmlToDocxBytes(
+  html: string,
+  headerFooter?: WordHeaderFooterConfig
+): Promise<Uint8Array> {
   const container = document.createElement("div");
   container.innerHTML = sanitizeDocumentHtml(html);
 
@@ -411,8 +641,44 @@ export async function htmlToDocxBytes(html: string): Promise<Uint8Array> {
     docChildren.push(new Paragraph({ children: [new TextRun("")] }));
   }
 
+  let sectionHeaders: { default: Header; first?: Header } | undefined;
+  let sectionFooters: { default: Footer; first?: Footer } | undefined;
+  let sectionProperties: { titlePage?: boolean } | undefined;
+
+  if (headerFooter?.enabled) {
+    const { header, footer } = getEffectiveHeaderFooterSlots(headerFooter);
+    const hasHeader = header.some(Boolean);
+    const hasFooter = footer.some(Boolean);
+    if (hasHeader) {
+      sectionHeaders = {
+        default: new Header({
+          children: [buildHeaderFooterParagraph(header, "header", headerFooter.showDividerLine)],
+        }),
+        ...(headerFooter.differentFirstPage ? { first: new Header({ children: [] }) } : {}),
+      };
+    }
+    if (hasFooter) {
+      sectionFooters = {
+        default: new Footer({
+          children: [buildHeaderFooterParagraph(footer, "footer", headerFooter.showDividerLine)],
+        }),
+        ...(headerFooter.differentFirstPage ? { first: new Footer({ children: [] }) } : {}),
+      };
+    }
+    if (headerFooter.differentFirstPage && (hasHeader || hasFooter)) {
+      sectionProperties = { titlePage: true };
+    }
+  }
+
   const doc = new Document({
-    sections: [{ children: docChildren }],
+    sections: [
+      {
+        properties: sectionProperties,
+        headers: sectionHeaders,
+        footers: sectionFooters,
+        children: docChildren,
+      },
+    ],
   });
   const blob = await Packer.toBlob(doc);
   const buf = await blob.arrayBuffer();

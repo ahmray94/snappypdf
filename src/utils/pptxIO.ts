@@ -1037,3 +1037,384 @@ export async function parsePptxBytes(bytes: Uint8Array): Promise<PptxPresentatio
     slides,
   };
 }
+
+function escapeXmlText(str: string): string {
+  return (str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function hexNoHash(color: string | undefined, fallback = "111827"): string {
+  if (!color) return fallback;
+  const clean = color.trim().replace(/^#/, "");
+  if (/^[0-9a-f]{6}$/i.test(clean)) return clean.toUpperCase();
+  if (/^[0-9a-f]{3}$/i.test(clean)) {
+    return (clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2]).toUpperCase();
+  }
+  return fallback;
+}
+
+function dataUrlToBinary(dataUrl: string): { bytes: Uint8Array; ext: string; mime: string } | null {
+  const m = dataUrl.match(/^data:image\/(png|jpeg|jpg|gif|bmp|webp);base64,(.+)$/i);
+  if (!m) return null;
+  const rawExt = m[1].toLowerCase();
+  const ext = rawExt === "jpeg" ? "jpg" : rawExt;
+  const mime = ext === "jpg" ? "image/jpeg" : `image/${ext}`;
+  try {
+    const bin = atob(m[2]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return { bytes, ext, mime };
+  } catch {
+    return null;
+  }
+}
+
+export function createBlankPptxSlide(
+  index: number,
+  layout: "title" | "content" | "blank" = "content"
+): PptxSlide {
+  if (layout === "blank") {
+    return { index, bgColor: "#ffffff", elements: [], notes: "" };
+  }
+  if (layout === "title") {
+    return {
+      index,
+      bgColor: "#0f172a",
+      elements: [
+        {
+          kind: "shape",
+          x: 0.08,
+          y: 0.3,
+          w: 0.84,
+          h: 0.22,
+          presetGeom: "rect",
+          vAlign: "middle",
+          isTitle: true,
+          paragraphs: [
+            {
+              align: "center",
+              runs: [{ text: "Presentation Title", bold: true, fontSizePt: 40, color: "#ffffff" }],
+            },
+          ],
+        },
+        {
+          kind: "shape",
+          x: 0.14,
+          y: 0.54,
+          w: 0.72,
+          h: 0.14,
+          presetGeom: "rect",
+          vAlign: "top",
+          paragraphs: [
+            {
+              align: "center",
+              runs: [{ text: "Subtitle or presenter name", fontSizePt: 20, color: "#cbd5e1" }],
+            },
+          ],
+        },
+      ],
+      notes: "",
+    };
+  }
+  return {
+    index,
+    bgColor: "#ffffff",
+    elements: [
+      {
+        kind: "shape",
+        x: 0.07,
+        y: 0.08,
+        w: 0.86,
+        h: 0.14,
+        presetGeom: "rect",
+        vAlign: "middle",
+        isTitle: true,
+        paragraphs: [
+          {
+            align: "left",
+            runs: [{ text: `Slide ${index + 1} Title`, bold: true, fontSizePt: 28, color: "#0f172a" }],
+          },
+        ],
+      },
+      {
+        kind: "shape",
+        x: 0.07,
+        y: 0.25,
+        w: 0.86,
+        h: 0.62,
+        presetGeom: "rect",
+        vAlign: "top",
+        paragraphs: [
+          {
+            bullet: "•",
+            align: "left",
+            runs: [{ text: "First key point", fontSizePt: 18, color: "#334155" }],
+          },
+          {
+            bullet: "•",
+            align: "left",
+            runs: [{ text: "Second key point", fontSizePt: 18, color: "#334155" }],
+          },
+          {
+            bullet: "•",
+            align: "left",
+            runs: [{ text: "Click Edit in the toolbar to customize", fontSizePt: 18, color: "#334155" }],
+          },
+        ],
+      },
+    ],
+    notes: "",
+  };
+}
+
+export function createStarterPresentation(title = "New Presentation"): PptxPresentation {
+  const titleSlide = createBlankPptxSlide(0, "title");
+  if (titleSlide.elements[0]?.kind === "shape") {
+    titleSlide.elements[0].paragraphs[0].runs[0].text = title;
+  }
+  return {
+    widthPt: 960,
+    heightPt: 540,
+    logicalWidth: 960,
+    logicalHeight: 540,
+    slides: [titleSlide, createBlankPptxSlide(1, "content")],
+  };
+}
+
+function serializeParagraphsXml(paragraphs: PptxParagraph[]): string {
+  const alignMap: Record<string, string> = {
+    left: "l",
+    center: "ctr",
+    right: "r",
+    justify: "just",
+  };
+  const body = (paragraphs.length > 0 ? paragraphs : [{ runs: [{ text: "" }] }]).map((p) => {
+    const algn = p.align ? ` algn="${alignMap[p.align] || "l"}"` : "";
+    const bulletXml = p.bullet ? `<a:buChar char="${escapeXmlText(p.bullet)}"/>` : "<a:buNone/>";
+    const runsXml = (p.runs.length > 0 ? p.runs : [{ text: "" }])
+      .map((r) => {
+        if (r.text === "\n") return "<a:br/>";
+        const sz = Math.round((r.fontSizePt || 14) * 100);
+        const b = r.bold ? ' b="1"' : "";
+        const it = r.italic ? ' i="1"' : "";
+        const u = r.underline ? ' u="sng"' : "";
+        const strike = r.strike ? ' strike="sngStrike"' : "";
+        const colorHex = hexNoHash(r.color, "111827");
+        const face = r.fontFamily ? `<a:latin typeface="${escapeXmlText(r.fontFamily)}"/>` : "";
+        return `<a:r><a:rPr lang="en-US" sz="${sz}"${b}${it}${u}${strike}><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill>${face}</a:rPr><a:t>${escapeXmlText(r.text)}</a:t></a:r>`;
+      })
+      .join("");
+    return `<a:p><a:pPr${algn}>${bulletXml}</a:pPr>${runsXml}</a:p>`;
+  });
+  return body.join("");
+}
+
+/**
+ * Serializes an edited or newly created PptxPresentation into a valid OOXML .pptx file.
+ */
+export async function buildPptxBytes(pres: PptxPresentation): Promise<Uint8Array> {
+  const zip = new JSZip();
+  const slideW = Math.round(Math.max(360, pres.widthPt) * 12700);
+  const slideH = Math.round(Math.max(240, pres.heightPt) * 12700);
+  const slideCount = Math.max(1, pres.slides.length);
+
+  const mediaExts = new Map<string, string>();
+  let mediaSeq = 0;
+
+  const contentOverrides: string[] = [
+    '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>',
+    '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>',
+    '<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>',
+    '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>',
+  ];
+
+  const presRels: string[] = [
+    '<Relationship Id="rIdMaster1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>',
+    '<Relationship Id="rIdTheme1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>',
+  ];
+  const sldIdLst: string[] = [];
+
+  for (let i = 0; i < slideCount; i++) {
+    const slideNum = i + 1;
+    const slide = pres.slides[i] || createBlankPptxSlide(i, "blank");
+    contentOverrides.push(
+      `<Override PartName="/ppt/slides/slide${slideNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`
+    );
+    presRels.push(
+      `<Relationship Id="rIdSlide${slideNum}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${slideNum}.xml"/>`
+    );
+    sldIdLst.push(`<p:sldId id="${256 + i}" r:id="rIdSlide${slideNum}"/>`);
+
+    const slideRels: string[] = [
+      '<Relationship Id="rIdLayout" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>',
+    ];
+
+    const shapeXmlParts: string[] = [];
+    let elId = 2;
+
+    for (const el of slide.elements) {
+      const x = Math.round(el.x * slideW);
+      const y = Math.round(el.y * slideH);
+      const cx = Math.max(12700, Math.round(el.w * slideW));
+      const cy = Math.max(12700, Math.round(el.h * slideH));
+      const rotAttr = el.kind !== "table" && el.kind !== "line" && el.rot ? ` rot="${Math.round(el.rot * 60000)}"` : "";
+
+      if (el.kind === "shape") {
+        const fill = el.fillColor
+          ? `<a:solidFill><a:srgbClr val="${hexNoHash(el.fillColor, "FFFFFF")}"/></a:solidFill>`
+          : "<a:noFill/>";
+        const border =
+          el.borderColor && el.borderWidthPt
+            ? `<a:ln w="${Math.round(el.borderWidthPt * 12700)}"><a:solidFill><a:srgbClr val="${hexNoHash(el.borderColor, "CBD5E1")}"/></a:solidFill></a:ln>`
+            : "<a:ln><a:noFill/></a:ln>";
+        const anchor = el.vAlign === "middle" ? "ctr" : el.vAlign === "bottom" ? "b" : "t";
+        const geom = el.presetGeom && /^[a-z0-9]+$/i.test(el.presetGeom) ? el.presetGeom : "rect";
+        shapeXmlParts.push(
+          `<p:sp><p:nvSpPr><p:cNvPr id="${elId}" name="Shape ${elId}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>` +
+            `<p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="${geom}"><a:avLst/></a:prstGeom>${fill}${border}</p:spPr>` +
+            `<p:txBody><a:bodyPr wrap="square" anchor="${anchor}"/><a:lstStyle/>${serializeParagraphsXml(el.paragraphs)}</p:txBody></p:sp>`
+        );
+        elId++;
+      } else if (el.kind === "image") {
+        const decoded = dataUrlToBinary(el.dataUrl);
+        if (!decoded) continue;
+        mediaSeq++;
+        const mediaFile = `image${mediaSeq}.${decoded.ext}`;
+        mediaExts.set(decoded.ext, decoded.mime);
+        zip.file(`ppt/media/${mediaFile}`, decoded.bytes);
+        const relId = `rIdImg${mediaSeq}`;
+        slideRels.push(
+          `<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${mediaFile}"/>`
+        );
+        shapeXmlParts.push(
+          `<p:pic><p:nvPicPr><p:cNvPr id="${elId}" name="Image ${elId}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>` +
+            `<p:blipFill><a:blip r:embed="${relId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+            `<p:spPr><a:xfrm${rotAttr}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`
+        );
+        elId++;
+      } else if (el.kind === "line") {
+        const flipH = el.flipH ? ' flipH="1"' : "";
+        const flipV = el.flipV ? ' flipV="1"' : "";
+        const tailEnd = el.hasEndArrow ? '<a:tailEnd type="triangle"/>' : "";
+        shapeXmlParts.push(
+          `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="${elId}" name="Line ${elId}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
+            `<p:spPr><a:xfrm${flipH}${flipV}><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom>` +
+            `<a:ln w="${Math.round(Math.max(1, el.widthPt) * 12700)}"><a:solidFill><a:srgbClr val="${hexNoHash(el.color, "111827")}"/></a:solidFill>${tailEnd}</a:ln></p:spPr></p:cxnSp>`
+        );
+        elId++;
+      } else if (el.kind === "table") {
+        const colsXml = el.colFractions
+          .map((fr) => `<a:gridCol w="${Math.max(12700, Math.round(fr * cx))}"/>`)
+          .join("");
+        const rowsXml = el.rows
+          .map((row) => {
+            const cellsXml = row
+              .map((cell) => {
+                const bg = cell.fillColor
+                  ? `<a:tcPr><a:solidFill><a:srgbClr val="${hexNoHash(cell.fillColor, "FFFFFF")}"/></a:solidFill></a:tcPr>`
+                  : "<a:tcPr/>";
+                return `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${serializeParagraphsXml(cell.paragraphs)}</a:txBody>${bg}</a:tc>`;
+              })
+              .join("");
+            return `<a:tr h="${Math.max(127000, Math.round(cy / Math.max(1, el.rows.length)))}">${cellsXml}</a:tr>`;
+          })
+          .join("");
+        shapeXmlParts.push(
+          `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${elId}" name="Table ${elId}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>` +
+            `<p:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></p:xfrm>` +
+            `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid>${colsXml}</a:tblGrid>${rowsXml}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+        );
+        elId++;
+      }
+    }
+
+    if (slide.notes && slide.notes.trim().length > 0) {
+      contentOverrides.push(
+        `<Override PartName="/ppt/notesSlides/notesSlide${slideNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`
+      );
+      slideRels.push(
+        `<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${slideNum}.xml"/>`
+      );
+      const notesXml =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+        '<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
+        `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>${escapeXmlText(slide.notes)}</a:t></a:r></a:p></p:txBody></p:sp>` +
+        "</p:spTree></p:cSld></p:notes>";
+      zip.file(`ppt/notesSlides/notesSlide${slideNum}.xml`, notesXml);
+    }
+
+    const bgHex = hexNoHash(slide.bgColor, "FFFFFF");
+    const slideXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+      `<p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` +
+      '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+      '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
+      shapeXmlParts.join("") +
+      "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>";
+
+    zip.file(`ppt/slides/slide${slideNum}.xml`, slideXml);
+    zip.file(
+      `ppt/slides/_rels/slide${slideNum}.xml.rels`,
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${slideRels.join("")}</Relationships>`
+    );
+  }
+
+  const mediaDefaults = Array.from(mediaExts.entries())
+    .map(([ext, mime]) => `<Default Extension="${ext}" ContentType="${mime}"/>`)
+    .join("");
+
+  zip.file(
+    "[Content_Types].xml",
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      mediaDefaults +
+      contentOverrides.join("") +
+      "</Types>"
+  );
+  zip.file(
+    "_rels/.rels",
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>' +
+      "</Relationships>"
+  );
+  zip.file(
+    "ppt/presentation.xml",
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+      '<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdMaster1"/></p:sldMasterIdLst>' +
+      `<p:sldIdLst>${sldIdLst.join("")}</p:sldIdLst>` +
+      `<p:sldSz cx="${slideW}" cy="${slideH}"/><p:notesSz cx="${slideH}" cy="${slideW}"/></p:presentation>`
+  );
+  zip.file(
+    "ppt/_rels/presentation.xml.rels",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${presRels.join("")}</Relationships>`
+  );
+  zip.file(
+    "ppt/slideMasters/slideMaster1.xml",
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rIdLayout1"/></p:sldLayoutIdLst></p:sldMaster>'
+  );
+  zip.file(
+    "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLayout1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rIdTheme1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>'
+  );
+  zip.file(
+    "ppt/slideLayouts/slideLayout1.xml",
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sldLayout>'
+  );
+  zip.file(
+    "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdMaster1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>'
+  );
+  zip.file(
+    "ppt/theme/theme1.xml",
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="SnappyPDF"><a:themeElements><a:clrScheme name="Office"><a:dk1><a:srgbClr val="111827"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="1F2937"/></a:dk2><a:lt2><a:srgbClr val="F3F4F6"/></a:lt2><a:accent1><a:srgbClr val="2563EB"/></a:accent1><a:accent2><a:srgbClr val="E11D48"/></a:accent2><a:accent3><a:srgbClr val="16A34A"/></a:accent3><a:accent4><a:srgbClr val="7C3AED"/></a:accent4><a:accent5><a:srgbClr val="0891B2"/></a:accent5><a:accent6><a:srgbClr val="EA580C"/></a:accent6><a:hlink><a:srgbClr val="2563EB"/></a:hlink><a:folHlink><a:srgbClr val="7C3AED"/></a:folHlink></a:clrScheme><a:fontScheme name="Office"><a:majorFont><a:latin typeface="Segoe UI"/></a:majorFont><a:minorFont><a:latin typeface="Segoe UI"/></a:minorFont></a:fontScheme><a:fmtScheme name="Office"><a:fillStyleLst/><a:lnStyleLst/><a:effectStyleLst/><a:bgFillStyleLst/></a:fmtScheme></a:themeElements></a:theme>'
+  );
+
+  return await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}

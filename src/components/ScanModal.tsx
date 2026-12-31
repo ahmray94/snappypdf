@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { OcrLineResult } from "../types/document";
 import { canvasesWithOcrToSearchablePdfBytes } from "../utils/pdfExport";
+import { isCanvasBlankPage } from "../utils/scanCleanup";
 import {
   WiaScannerInfo,
   canvasToPngBytes,
@@ -192,6 +193,7 @@ export const ScanModal: React.FC<ScanModalProps> = ({
 
   const [autoEnhance, setAutoEnhance] = useState(true);
   const [autoDeskew, setAutoDeskew] = useState(true);
+  const [autoRemoveBlank, setAutoRemoveBlank] = useState(true);
   const [runOcr, setRunOcr] = useState(true);
 
   const [pages, setPages] = useState<ScannedPage[]>([]);
@@ -274,11 +276,48 @@ export const ScanModal: React.FC<ScanModalProps> = ({
     });
   };
 
+  const handleRemoveBlankPagesNow = async () => {
+    if (pages.length === 0 || building || scanning) return;
+    setBuilding(true);
+    setStatus("Checking scanned pages for blanks...");
+    try {
+      const keep: ScannedPage[] = [];
+      let removed = 0;
+      for (let i = 0; i < pages.length; i++) {
+        const canvas = await processScannedPageToCanvas(pages[i], { enhance: false, deskew: false });
+        try {
+          if (isCanvasBlankPage(canvas)) {
+            removed++;
+          } else {
+            keep.push(pages[i]);
+          }
+        } finally {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      }
+      if (removed === 0) {
+        onNotify("No blank pages detected.");
+      } else if (keep.length === 0) {
+        onNotify("All pages appear blank — kept pages so you don't lose them.");
+      } else {
+        setPages(keep);
+        onNotify(`Removed ${removed} blank page(s)!`);
+      }
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBuilding(false);
+      setStatus("");
+    }
+  };
+
   const handleBuildPdf = async () => {
     if (pages.length === 0 || building || scanning) return;
     setBuilding(true);
     setError(null);
     const items: Array<{ canvas: HTMLCanvasElement; ocrLines?: OcrLineResult[] }> = [];
+    let skippedBlanks = 0;
     try {
       for (let i = 0; i < pages.length; i++) {
         setStatus(
@@ -290,6 +329,13 @@ export const ScanModal: React.FC<ScanModalProps> = ({
           enhance: autoEnhance,
           deskew: autoDeskew,
         });
+
+        if (autoRemoveBlank && isCanvasBlankPage(canvas) && (items.length > 0 || i < pages.length - 1)) {
+          canvas.width = 0;
+          canvas.height = 0;
+          skippedBlanks++;
+          continue;
+        }
 
         let ocrLines: OcrLineResult[] | undefined;
         if (runOcr && isTauriEnv()) {
@@ -309,10 +355,11 @@ export const ScanModal: React.FC<ScanModalProps> = ({
       const pdfBytes = await canvasesWithOcrToSearchablePdfBytes(items);
       const stamp = new Date().toISOString().slice(0, 10);
       onOpenScannedPdf(`Scan_${stamp}.pdf`, pdfBytes);
+      const blankNote = skippedBlanks > 0 ? ` (removed ${skippedBlanks} blank)` : "";
       onNotify(
         runOcr
-          ? `Created ${pages.length}-page searchable PDF from scanner!`
-          : `Created ${pages.length}-page PDF from scanner!`
+          ? `Created ${items.length}-page searchable PDF from scanner${blankNote}!`
+          : `Created ${items.length}-page PDF from scanner${blankNote}!`
       );
       onClose();
     } catch (err) {
@@ -455,6 +502,15 @@ export const ScanModal: React.FC<ScanModalProps> = ({
           <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
             <input
               type="checkbox"
+              checked={autoRemoveBlank}
+              onChange={(e) => setAutoRemoveBlank(e.target.checked)}
+              disabled={busy}
+            />
+            Skip Blank Pages
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <input
+              type="checkbox"
               checked={runOcr}
               onChange={(e) => setRunOcr(e.target.checked)}
               disabled={busy}
@@ -584,9 +640,22 @@ export const ScanModal: React.FC<ScanModalProps> = ({
         {error && <div style={{ fontSize: 12, color: "#ef4444" }}>{error}</div>}
 
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-          <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            {pages.length} page{pages.length === 1 ? "" : "s"} scanned
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              {pages.length} page{pages.length === 1 ? "" : "s"} scanned
+            </span>
+            {pages.length > 1 && (
+              <button
+                className="icon-btn"
+                style={{ height: 26, fontSize: 11.5 }}
+                disabled={busy}
+                onClick={handleRemoveBlankPagesNow}
+                title="Scan tray and remove blank duplex pages now"
+              >
+                <Trash2 size={12} /> Remove Blanks
+              </button>
+            )}
+          </div>
           <div style={{ display: "flex", gap: 8 }}>
             <button
               className="icon-btn"

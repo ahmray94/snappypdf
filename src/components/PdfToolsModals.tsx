@@ -4,11 +4,13 @@ import {
   BatesNumberConfig,
   PageNumberConfig,
   PageNumberPosition,
+  PdfOutlineNode,
   WatermarkConfig,
 } from "../types/document";
 import { parsePageRanges } from "../utils/pdfExport";
 import { formatBatesNumber } from "../utils/pdfBookmarksAndBates";
 import { PdfSpaceAudit, auditPdfSpace } from "../utils/pdfOptimizeAndArchive";
+import { computeSplitGroupsByBookmarks } from "../utils/scanCleanup";
 
 /* ---------- Compress & Optimize PDF Modal ---------- */
 export type CompressPreset = "lossless" | "small" | "balanced" | "high";
@@ -650,14 +652,16 @@ export const WatermarkPageNumModal: React.FC<{
   );
 };
 
-/* ---------- Split PDF by Page Ranges Modal ---------- */
+/* ---------- Split PDF by Page Ranges / Blank Pages / Bookmarks Modal ---------- */
 export const SplitPdfModal: React.FC<{
   totalPages: number;
   busy: boolean;
+  outlines?: PdfOutlineNode[];
   onClose: () => void;
   onSplit: (ranges: Array<{ label: string; indices: number[] }>, saveToFolder: boolean) => void;
-}> = ({ totalPages, busy, onClose, onSplit }) => {
-  const [mode, setMode] = useState<"ranges" | "every">("ranges");
+  onSplitByBlank?: () => Promise<void>;
+}> = ({ totalPages, busy, outlines = [], onClose, onSplit, onSplitByBlank }) => {
+  const [mode, setMode] = useState<"ranges" | "every" | "blank" | "bookmarks">("ranges");
   const [rangeInput, setRangeInput] = useState(
     totalPages >= 4 ? `1-${Math.floor(totalPages / 2)}, ${Math.floor(totalPages / 2) + 1}-${totalPages}` : `1-${totalPages}`
   );
@@ -666,6 +670,12 @@ export const SplitPdfModal: React.FC<{
   const previewRanges = useMemo(() => {
     if (mode === "ranges") {
       return parsePageRanges(rangeInput, totalPages);
+    }
+    if (mode === "bookmarks") {
+      return computeSplitGroupsByBookmarks(totalPages, outlines);
+    }
+    if (mode === "blank") {
+      return [];
     }
     const step = Math.max(1, everyN);
     const out: Array<{ label: string; indices: number[] }> = [];
@@ -679,11 +689,11 @@ export const SplitPdfModal: React.FC<{
       });
     }
     return out;
-  }, [mode, rangeInput, everyN, totalPages]);
+  }, [mode, rangeInput, everyN, totalPages, outlines]);
 
   return (
     <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
-      <div className="modal-card" style={{ width: 480 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-card" style={{ width: 520 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Scissors size={17} color="var(--accent)" />
@@ -694,7 +704,7 @@ export const SplitPdfModal: React.FC<{
           </button>
         </div>
 
-        <div style={{ display: "flex", gap: 6 }}>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           <button
             className={`icon-btn ${mode === "ranges" ? "active" : ""}`}
             onClick={() => setMode("ranges")}
@@ -706,6 +716,22 @@ export const SplitPdfModal: React.FC<{
             onClick={() => setMode("every")}
           >
             Every N Pages
+          </button>
+          {onSplitByBlank && (
+            <button
+              className={`icon-btn ${mode === "blank" ? "active" : ""}`}
+              onClick={() => setMode("blank")}
+            >
+              Blank Separators
+            </button>
+          )}
+          <button
+            className={`icon-btn ${mode === "bookmarks" ? "active" : ""}`}
+            disabled={outlines.length === 0}
+            onClick={() => setMode("bookmarks")}
+            title={outlines.length === 0 ? "No bookmarks in this PDF" : "Split at each top-level bookmark"}
+          >
+            Bookmarks ({outlines.length})
           </button>
         </div>
 
@@ -731,7 +757,7 @@ export const SplitPdfModal: React.FC<{
               }}
             />
           </div>
-        ) : (
+        ) : mode === "every" ? (
           <label style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13 }}>
             Split into a new PDF every
             <input
@@ -751,60 +777,82 @@ export const SplitPdfModal: React.FC<{
             />
             page(s)
           </label>
+        ) : mode === "blank" ? (
+          <div style={{ fontSize: 12.5, color: "var(--text-secondary)", background: "var(--bg-subtle)", padding: 10, borderRadius: 9, border: "1px solid var(--border)" }}>
+            Scans every page for blank separator sheets (like stacks fed through an office ADF scanner), removes the blank sheets, and saves each document section as its own PDF in your chosen folder.
+          </div>
+        ) : (
+          <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+            Splits this PDF at each top-level bookmark ({outlines.length} bookmark(s)).
+          </div>
         )}
 
-        <div
-          style={{
-            background: "var(--bg-subtle)",
-            border: "1px solid var(--border)",
-            borderRadius: 9,
-            padding: "8px 10px",
-            fontSize: 12,
-            maxHeight: 110,
-            overflowY: "auto",
-          }}
-        >
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>
-            Will create {previewRanges.length} PDF file{previewRanges.length === 1 ? "" : "s"}:
+        {mode !== "blank" && (
+          <div
+            style={{
+              background: "var(--bg-subtle)",
+              border: "1px solid var(--border)",
+              borderRadius: 9,
+              padding: "8px 10px",
+              fontSize: 12,
+              maxHeight: 110,
+              overflowY: "auto",
+            }}
+          >
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>
+              Will create {previewRanges.length} PDF file{previewRanges.length === 1 ? "" : "s"}:
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+              {previewRanges.slice(0, 24).map((r, i) => (
+                <span
+                  key={i}
+                  style={{
+                    background: "var(--bg-surface)",
+                    border: "1px solid var(--border)",
+                    borderRadius: 5,
+                    padding: "2px 7px",
+                    fontSize: 11,
+                  }}
+                >
+                  Part {i + 1}: {r.label} ({r.indices.length}p)
+                </span>
+              ))}
+              {previewRanges.length > 24 && <span>+{previewRanges.length - 24} more...</span>}
+            </div>
           </div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-            {previewRanges.slice(0, 24).map((r, i) => (
-              <span
-                key={i}
-                style={{
-                  background: "var(--bg-surface)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 5,
-                  padding: "2px 7px",
-                  fontSize: 11,
-                }}
-              >
-                Part {i + 1}: {r.label} ({r.indices.length}p)
-              </span>
-            ))}
-            {previewRanges.length > 24 && <span>+{previewRanges.length - 24} more...</span>}
-          </div>
-        </div>
+        )}
 
         <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
           <button className="icon-btn" onClick={onClose} disabled={busy}>
             Cancel
           </button>
-          <button
-            className="icon-btn"
-            disabled={busy || previewRanges.length === 0 || previewRanges.length > 10}
-            onClick={() => onSplit(previewRanges, false)}
-            title={previewRanges.length > 10 ? "Use Save to Folder for more than 10 files" : "Open each part in a new tab"}
-          >
-            Open in Tabs
-          </button>
-          <button
-            className="icon-btn primary"
-            disabled={busy || previewRanges.length === 0}
-            onClick={() => onSplit(previewRanges, true)}
-          >
-            <Scissors size={14} /> {busy ? "Splitting..." : "Save to Folder"}
-          </button>
+          {mode === "blank" ? (
+            <button
+              className="icon-btn primary"
+              disabled={busy}
+              onClick={() => onSplitByBlank?.()}
+            >
+              <Scissors size={14} /> {busy ? "Scanning & Splitting..." : "Detect Blanks & Split to Folder"}
+            </button>
+          ) : (
+            <>
+              <button
+                className="icon-btn"
+                disabled={busy || previewRanges.length === 0 || previewRanges.length > 10}
+                onClick={() => onSplit(previewRanges, false)}
+                title={previewRanges.length > 10 ? "Use Save to Folder for more than 10 files" : "Open each part in a new tab"}
+              >
+                Open in Tabs
+              </button>
+              <button
+                className="icon-btn primary"
+                disabled={busy || previewRanges.length === 0}
+                onClick={() => onSplit(previewRanges, true)}
+              >
+                <Scissors size={14} /> {busy ? "Splitting..." : "Save to Folder"}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

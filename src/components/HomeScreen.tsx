@@ -8,7 +8,10 @@ import {
   FolderOpen,
   Layers,
   LayoutTemplate,
+  Mail,
   Palette,
+  Presentation,
+  Printer,
   ScanLine,
   Search,
   Sparkles,
@@ -27,6 +30,9 @@ interface HomeScreenProps {
   onOpenBatch: () => void;
   onOpenScan: () => void;
   onOpenTemplates: () => void;
+  onOpenMailMerge: () => void;
+  onOpenPrintQueue: () => void;
+  onNewPresentation: () => void;
   onOpenCompare: () => void;
   onOpenCommandPalette: () => void;
   onOpenAppearance: () => void;
@@ -58,6 +64,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenBatch,
   onOpenScan,
   onOpenTemplates,
+  onOpenMailMerge,
+  onOpenPrintQueue,
+  onNewPresentation,
   onOpenCompare,
   onOpenCommandPalette,
   onOpenAppearance,
@@ -167,6 +176,36 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <div>
             <div className="quick-card-title">Templates &amp; Auto-Fill</div>
             <div className="quick-card-sub">Fax, invoice, checklist &amp; profile</div>
+          </div>
+        </button>
+
+        <button className="quick-card" onClick={onOpenMailMerge}>
+          <div className="quick-icon-badge" style={{ background: "rgba(14, 165, 233, 0.12)", color: "#0284c7" }}>
+            <Mail size={18} />
+          </div>
+          <div>
+            <div className="quick-card-title">Mail Merge</div>
+            <div className="quick-card-sub">Excel/CSV → PDFs &amp; Word</div>
+          </div>
+        </button>
+
+        <button className="quick-card" onClick={onOpenPrintQueue}>
+          <div className="quick-icon-badge" style={{ background: "rgba(16, 185, 129, 0.12)", color: "#059669" }}>
+            <Printer size={18} />
+          </div>
+          <div>
+            <div className="quick-card-title">Print Queue</div>
+            <div className="quick-card-sub">Batch print &amp; booklets</div>
+          </div>
+        </button>
+
+        <button className="quick-card" onClick={onNewPresentation}>
+          <div className="quick-icon-badge" style={{ background: "rgba(234, 88, 12, 0.12)", color: "#ea580c" }}>
+            <Presentation size={18} />
+          </div>
+          <div>
+            <div className="quick-card-title">Presentation</div>
+            <div className="quick-card-sub">Create &amp; edit .pptx</div>
           </div>
         </button>
 

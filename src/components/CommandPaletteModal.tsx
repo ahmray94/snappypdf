@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookMarked,
   Columns2,
   FileCode2,
   FileDiff,
@@ -12,6 +13,7 @@ import {
   Info,
   Layers,
   LayoutTemplate,
+  Mail,
   Maximize2,
   Moon,
   Palette,
@@ -68,6 +70,10 @@ interface CommandPaletteModalProps {
   onOpenCompare: () => void;
   onOpenTemplates: () => void;
   onOpenAutoFill: () => void;
+  onOpenMailMerge: () => void;
+  onOpenSnippets: () => void;
+  onOpenPrintQueue: () => void;
+  onNewPresentation: () => void;
   onUpdateAppearance: (next: AppearanceConfig) => void;
   onCheckUpdates: () => void;
   onClose: () => void;
@@ -100,6 +106,10 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onOpenCompare,
   onOpenTemplates,
   onOpenAutoFill,
+  onOpenMailMerge,
+  onOpenSnippets,
+  onOpenPrintQueue,
+  onNewPresentation,
   onUpdateAppearance,
   onCheckUpdates,
   onClose,
@@ -175,6 +185,22 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         label: "New Note / Markdown (.md)",
         icon: <FileCode2 size={15} color="#0d9488" />,
         run: onNewText,
+      },
+      {
+        id: "act-new-pptx",
+        group: "Create New",
+        label: "New Presentation (.pptx)",
+        subtitle: "Editable starter slide deck with title & bullet slides",
+        icon: <Layers size={15} color="#ea580c" />,
+        run: onNewPresentation,
+      },
+      {
+        id: "act-print-queue",
+        group: "Actions",
+        label: "Multi-File Print Queue & Booklet Printing...",
+        subtitle: "Batch print mixed PDF, Word, Excel, PowerPoint & Images",
+        icon: <Printer size={15} color="#059669" />,
+        run: onOpenPrintQueue,
       }
     );
 
@@ -262,6 +288,22 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         subtitle: "Store your office details locally to auto-fill forms in 1 click",
         icon: <UserCheck size={15} color="#16a34a" />,
         run: onOpenAutoFill,
+      },
+      {
+        id: "act-mail-merge",
+        group: "Actions",
+        label: "Mail Merge Studio (Excel/CSV → PDFs & Word)...",
+        subtitle: "Merge spreadsheets into personalized letters, invoices & certificates",
+        icon: <Mail size={15} color="#0284c7" />,
+        run: onOpenMailMerge,
+      },
+      {
+        id: "act-snippets",
+        group: "Actions",
+        label: "Clauses & Snippets Vault...",
+        subtitle: "Manage reusable disclaimers, billing terms & contact signatures",
+        icon: <BookMarked size={15} color="var(--accent)" />,
+        run: onOpenSnippets,
       },
       {
         id: "act-appearance",

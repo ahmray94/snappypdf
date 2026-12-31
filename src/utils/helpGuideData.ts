@@ -1,4 +1,4 @@
-export const HELP_GUIDE_VERSION = "1.4.2";
+export const HELP_GUIDE_VERSION = "1.6.0";
 
 export type HelpCategoryId =
   | "merge"
@@ -596,6 +596,100 @@ export const HELP_CARDS: HelpFeatureCard[] = [
         label: "Zen Focus Mode",
         detail: "Press Ctrl+\\ to hide the top bars for distraction-free reading or reviewing.",
         shortcut: "Ctrl+\\",
+      },
+    ],
+  },
+  {
+    id: "scan-cleanup-smart-split",
+    category: "scan",
+    title: "Blank-Page Auto-Remover & Smart PDF Split",
+    badge: "New in v1.6",
+    accent: "#7c3aed",
+    iconName: "scan",
+    summary:
+      "Automatically detect and skip blank duplex scanner pages during scanning or remove them later from any PDF, and split big scan stacks by blank separator sheets or Bookmarks.",
+    bullets: [
+      { label: "Skip Blank Pages in Scan", detail: "Auto-skips empty backs of double-sided pages, or click Remove Blanks in the scan tray." },
+      { label: "Tools → Split PDF", detail: "Split by Custom Ranges, Every N Pages, Blank Separators, or top-level Bookmarks." },
+    ],
+  },
+  {
+    id: "booklet-print-queue",
+    category: "print",
+    title: "Booklet Printing & Multi-File Print Queue",
+    badge: "New in v1.6",
+    accent: "#059669",
+    iconName: "printer",
+    summary:
+      "Print folded saddle-stitch booklets from Smart Print Studio, or queue mixed PDF, Word, Excel, PowerPoint, Outlook & Image files to print together without saving a merged file first.",
+    bullets: [
+      { label: "Booklet Mode", detail: "Automatically reorders pages into folded front/back spreads (print double-sided, Flip on Short Edge)." },
+      { label: "Multi-File Print Queue", detail: "Open from Home or Ctrl+K, add files or import all open tabs, reorder, and Print All or Save as PDF Packet." },
+    ],
+  },
+  {
+    id: "excel-power-upgrades",
+    category: "office",
+    title: "Excel Lookups, Conditional Formatting & Charts",
+    badge: "New in v1.6",
+    accent: "#16a34a",
+    iconName: "excel",
+    summary:
+      "Now supports VLOOKUP, XLOOKUP, INDEX, MATCH, IFERROR, SUMIFS, COUNTIFS, DAYS, EDATE, ROUNDUP, ROUNDDOWN, one-click Conditional Formatting rules, and live Bar / Line / Pie charts that export cleanly to PDF.",
+  },
+  {
+    id: "pptx-deck-builder",
+    category: "office",
+    title: "Editable PowerPoint Deck Builder (.pptx)",
+    badge: "New in v1.6",
+    accent: "#ea580c",
+    iconName: "pptx",
+    summary:
+      "Create new presentations from Home or click Edit on any slide deck to add/duplicate/reorder/delete slides, edit text boxes, bullets, font styles, images, backgrounds & speaker notes, and save directly to .pptx.",
+  },
+  {
+    id: "mail-merge-studio",
+    category: "office",
+    title: "Mail Merge Studio (Excel/CSV → Personalized PDFs & Word)",
+    badge: "New in v1.5",
+    accent: "#0284c7",
+    iconName: "templates",
+    summary:
+      "Connect any Excel workbook or CSV list to a Word document with {{Placeholders}} to generate print-ready combined PDF packets or individual named PDF / Word files in one click.",
+    flowSteps: [
+      "Open Word (or pick a Starter Template)",
+      "Load Excel/CSV or Try Sample",
+      "Preview every recipient record",
+      "Export combined PDF or folder of files",
+    ],
+    bullets: [
+      {
+        label: "Live Excel Formulas Included",
+        detail: "Merged values use evaluated formula results and currency/percent formatting directly from your sheets.",
+      },
+      {
+        label: "Safe File Names & HTML Escaping",
+        detail: "Custom filename patterns like Invoice_{{Name}}_{{RowNumber}} are cleaned automatically for Windows.",
+      },
+    ],
+  },
+  {
+    id: "word-hf-snippets",
+    category: "office",
+    title: "Word Headers, Footers & Reusable Snippets Vault",
+    badge: "New in v1.5",
+    accent: "#7c3aed",
+    iconName: "word",
+    summary:
+      "Add real Headers, Footers & dynamic Page Numbers to Word documents (saved into both .docx and PDF), and store reusable clauses, disclaimers, billing terms, and signatures in your offline Snippets Vault.",
+    bullets: [
+      {
+        label: "Header & Footer Bar in Word",
+        detail: "Fill Left/Center/Right slots, pick Page 1 of N position/format, optionally skip Page 1, or click Use My Profile.",
+      },
+      {
+        label: "Clauses & Snippets Vault (Word & PDF)",
+        detail: "Search 8 built-in office clauses or save your own. Tokens like {{Company}} and {{Today}} auto-fill from your Office Profile.",
       },
     ],
   },

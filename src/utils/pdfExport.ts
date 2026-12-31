@@ -31,6 +31,12 @@ import { canvasToImageBytes, dataUrlToBytes as decodeDataUrlBytes } from "./bina
 import { sanitizeHtml } from "./htmlSanitize";
 import { embedCustomFormFields } from "./pdfFormBuilder";
 import { drawBatesNumberOnPage, embedPdfOutlines } from "./pdfBookmarksAndBates";
+import {
+  WordHeaderFooterConfig,
+  getEffectiveHeaderFooterSlots,
+  resolveHeaderFooterSlotText,
+} from "./docxIO";
+import { extractChartSeries } from "./sheetCore";
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
   const clean = hex.replace("#", "").trim();
@@ -1120,17 +1126,22 @@ export async function imageCanvasToPdfBytes(canvas: HTMLCanvasElement): Promise<
   return await pdfDoc.save();
 }
 
-export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promise<Uint8Array> {
+export async function wordHtmlToPdfBytes(
+  html: string,
+  docTitle: string,
+  headerFooter?: WordHeaderFooterConfig
+): Promise<Uint8Array> {
   const pdfDoc = await PDFDocument.create();
   const regular = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const italic = await pdfDoc.embedFont(StandardFonts.HelveticaOblique);
 
+  const hfActive = Boolean(headerFooter?.enabled);
   const pageW = 612;
   const pageH = 792;
   const marginX = 54;
-  const marginTop = 58;
-  const marginBottom = 54;
+  const marginTop = hfActive ? 72 : 58;
+  const marginBottom = hfActive ? 64 : 54;
   const maxW = pageW - marginX * 2;
 
   let page = pdfDoc.addPage([pageW, pageH]);
@@ -1335,18 +1346,89 @@ export async function wordHtmlToPdfBytes(html: string, docTitle: string): Promis
     await walk(child);
   }
 
-  // Subtle footer with page numbers
+  // Subtle headers, footers & page numbers
   const pages = pdfDoc.getPages();
-  pages.forEach((p, idx) => {
-    const label = sanitizeWinAnsi(`${docTitle}  |  Page ${idx + 1} of ${pages.length}`);
-    p.drawText(label, {
-      x: marginX,
-      y: 26,
-      size: 8.5,
-      font: regular,
-      color: rgb(0.5, 0.52, 0.56),
+  const totalPages = pages.length;
+  const hfColor = rgb(0.38, 0.41, 0.46);
+  const hfRuleColor = rgb(0.82, 0.84, 0.88);
+  const hfSize = 8.5;
+
+  const drawSlotRow = (
+    p: PDFPage,
+    slots: [string, string, string],
+    yPos: number,
+    pageNum: number
+  ) => {
+    const left = sanitizeWinAnsi(resolveHeaderFooterSlotText(slots[0], pageNum, totalPages));
+    const center = sanitizeWinAnsi(resolveHeaderFooterSlotText(slots[1], pageNum, totalPages));
+    const right = sanitizeWinAnsi(resolveHeaderFooterSlotText(slots[2], pageNum, totalPages));
+    if (left) {
+      p.drawText(left, { x: marginX, y: yPos, size: hfSize, font: regular, color: hfColor });
+    }
+    if (center) {
+      const cw = regular.widthOfTextAtSize(center, hfSize);
+      p.drawText(center, {
+        x: marginX + (maxW - cw) / 2,
+        y: yPos,
+        size: hfSize,
+        font: regular,
+        color: hfColor,
+      });
+    }
+    if (right) {
+      const rw = regular.widthOfTextAtSize(right, hfSize);
+      p.drawText(right, {
+        x: marginX + maxW - rw,
+        y: yPos,
+        size: hfSize,
+        font: regular,
+        color: hfColor,
+      });
+    }
+  };
+
+  if (headerFooter?.enabled) {
+    const { header, footer } = getEffectiveHeaderFooterSlots(headerFooter);
+    const hasHeader = header.some(Boolean);
+    const hasFooter = footer.some(Boolean);
+    pages.forEach((p, idx) => {
+      if (headerFooter.differentFirstPage && idx === 0) return;
+      const pageNum = idx + 1;
+      if (hasHeader) {
+        drawSlotRow(p, header, pageH - 36, pageNum);
+        if (headerFooter.showDividerLine) {
+          p.drawLine({
+            start: { x: marginX, y: pageH - 46 },
+            end: { x: pageW - marginX, y: pageH - 46 },
+            thickness: 0.5,
+            color: hfRuleColor,
+          });
+        }
+      }
+      if (hasFooter) {
+        if (headerFooter.showDividerLine) {
+          p.drawLine({
+            start: { x: marginX, y: 42 },
+            end: { x: pageW - marginX, y: 42 },
+            thickness: 0.5,
+            color: hfRuleColor,
+          });
+        }
+        drawSlotRow(p, footer, 26, pageNum);
+      }
     });
-  });
+  } else {
+    pages.forEach((p, idx) => {
+      const label = sanitizeWinAnsi(`${docTitle}  |  Page ${idx + 1} of ${totalPages}`);
+      p.drawText(label, {
+        x: marginX,
+        y: 26,
+        size: 8.5,
+        font: regular,
+        color: rgb(0.5, 0.52, 0.56),
+      });
+    });
+  }
 
   return await pdfDoc.save();
 }
@@ -1523,6 +1605,142 @@ export async function sheetsToPdfBytes(
         });
       }
       y -= rowH;
+    }
+
+    // Vector charts embedded beneath sheet data (or on next page if tight)
+    if (sheet.charts && sheet.charts.length > 0) {
+      const palette = ["#2563eb", "#e11d48", "#16a34a", "#f59e0b", "#7c3aed", "#0891b2"];
+      for (const spec of sheet.charts) {
+        const series = extractChartSeries(sheet, spec);
+        if (series.length === 0) continue;
+        const chartH = 175;
+        if (y - chartH - 24 < marginBottom) {
+          page = pdfDoc.addPage([pageW, pageH]);
+          y = pageH - marginTop;
+          drawSheetHeader();
+        }
+        y -= 18;
+        const boxX = marginX;
+        const boxY = y - chartH;
+        const boxW = Math.min(480, usableW);
+        page.drawRectangle({
+          x: boxX,
+          y: boxY,
+          width: boxW,
+          height: chartH,
+          borderColor: rgb(0.82, 0.84, 0.88),
+          borderWidth: 0.7,
+          color: rgb(0.99, 0.99, 1),
+        });
+        page.drawText(sanitizeWinAnsi(spec.title), {
+          x: boxX + 12,
+          y: boxY + chartH - 18,
+          size: 10.5,
+          font: bold,
+          color: rgb(0.1, 0.12, 0.16),
+        });
+
+        const plotX = boxX + 34;
+        const plotY = boxY + 26;
+        const plotW = boxW - 52;
+        const plotH = chartH - 58;
+        const maxV = Math.max(0, ...series.map((s) => s.value)) || 1;
+
+        if (spec.kind === "line") {
+          const stepX = series.length > 1 ? plotW / (series.length - 1) : 0;
+          page.drawLine({
+            start: { x: plotX, y: plotY },
+            end: { x: plotX + plotW, y: plotY },
+            thickness: 0.7,
+            color: rgb(0.7, 0.73, 0.78),
+          });
+          for (let i = 0; i < series.length; i++) {
+            const px = plotX + (series.length > 1 ? i * stepX : plotW / 2);
+            const py = plotY + (Math.max(0, series[i].value) / maxV) * plotH;
+            if (i > 0) {
+              const prevX = plotX + (i - 1) * stepX;
+              const prevY = plotY + (Math.max(0, series[i - 1].value) / maxV) * plotH;
+              page.drawLine({
+                start: { x: prevX, y: prevY },
+                end: { x: px, y: py },
+                thickness: 2,
+                color: pdfColor("#2563eb"),
+              });
+            }
+            page.drawCircle({ x: px, y: py, size: 3, color: pdfColor("#2563eb") });
+            page.drawText(sanitizeWinAnsi(series[i].label.slice(0, 8)), {
+              x: px - 12,
+              y: boxY + 10,
+              size: 7,
+              font: regular,
+              color: rgb(0.35, 0.38, 0.44),
+            });
+          }
+        } else if (spec.kind === "pie") {
+          // Clean horizontal proportional stacked legend bar (Crisp, universally PDF-compatible)
+          const pos = series.map((s) => ({ ...s, value: Math.max(0, s.value) }));
+          const total = pos.reduce((a, b) => a + b.value, 0) || 1;
+          let curX = plotX;
+          pos.forEach((pt, i) => {
+            const segW = (pt.value / total) * plotW;
+            page.drawRectangle({
+              x: curX,
+              y: plotY + plotH * 0.55,
+              width: Math.max(1, segW),
+              height: 28,
+              color: pdfColor(palette[i % palette.length]),
+            });
+            curX += segW;
+          });
+          pos.slice(0, 8).forEach((pt, i) => {
+            const col = i % 2;
+            const row = Math.floor(i / 2);
+            const lx = plotX + col * (plotW / 2);
+            const ly = plotY + plotH * 0.35 - row * 14;
+            page.drawRectangle({
+              x: lx,
+              y: ly,
+              width: 8,
+              height: 8,
+              color: pdfColor(palette[i % palette.length]),
+            });
+            page.drawText(
+              sanitizeWinAnsi(`${pt.label.slice(0, 14)} (${Math.round((pt.value / total) * 100)}%)`),
+              { x: lx + 12, y: ly + 1, size: 7.5, font: regular, color: rgb(0.2, 0.22, 0.26) }
+            );
+          });
+        } else {
+          // Bar chart
+          page.drawLine({
+            start: { x: plotX, y: plotY },
+            end: { x: plotX + plotW, y: plotY },
+            thickness: 0.7,
+            color: rgb(0.7, 0.73, 0.78),
+          });
+          const slotW = plotW / series.length;
+          const barW = Math.max(8, Math.min(34, slotW * 0.68));
+          series.forEach((pt, i) => {
+            const bx = plotX + i * slotW + (slotW - barW) / 2;
+            const bh = Math.max(2, (Math.max(0, pt.value) / maxV) * plotH);
+            page.drawRectangle({
+              x: bx,
+              y: plotY,
+              width: barW,
+              height: bh,
+              color: pdfColor(palette[i % palette.length]),
+            });
+            page.drawText(sanitizeWinAnsi(pt.label.slice(0, 8)), {
+              x: bx,
+              y: boxY + 10,
+              size: 7,
+              font: regular,
+              color: rgb(0.35, 0.38, 0.44),
+            });
+          });
+        }
+
+        y = boxY - 12;
+      }
     }
   }
 

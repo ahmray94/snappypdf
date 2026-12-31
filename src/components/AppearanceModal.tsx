@@ -5,6 +5,7 @@ import {
   Grid2x2,
   Info,
   Maximize2,
+  Monitor,
   Moon,
   Palette,
   RotateCcw,
@@ -24,7 +25,9 @@ import {
   DEFAULT_APPEARANCE,
   PALETTE_PRESETS,
   SURFACE_STYLES,
+  UI_SCALE_PRESETS,
   UiDensity,
+  resolveThemeMode,
 } from "../utils/themeEngine";
 import {
   PdfDefaultZoom,
@@ -91,7 +94,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
     <div className="modal-backdrop" onClick={onClose}>
       <div
         className="modal-card appearance-modal"
-        style={{ width: 580 }}
+        style={{ width: "min(600px, 94vw)" }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
@@ -113,8 +116,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
           </button>
         </div>
 
-        {/* Light / Dark Mode + Density + Zen row */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+        {/* Light / Dark / System Mode + Density */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10 }}>
           <div className="appearance-section">
             <div className="appearance-label">Theme Mode</div>
             <div className="segmented-control">
@@ -129,6 +132,13 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 onClick={() => update({ mode: "dark" })}
               >
                 <Moon size={13} /> Dark
+              </button>
+              <button
+                className={`seg-btn ${config.mode === "system" ? "active" : ""}`}
+                onClick={() => update({ mode: "system" })}
+                title="Automatically match Windows Light/Dark mode"
+              >
+                <Monitor size={13} /> System
               </button>
             </div>
           </div>
@@ -149,13 +159,29 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
           </div>
         </div>
 
+        {/* Interface UI Scale (for high-DPI / compact Windows displays) */}
+        <div className="appearance-section">
+          <div className="appearance-label">Interface Scale (Windows DPI Fine-Tune)</div>
+          <div className="segmented-control">
+            {UI_SCALE_PRESETS.map((scaleVal) => (
+              <button
+                key={scaleVal}
+                className={`seg-btn ${Math.abs((config.uiScale || 1) - scaleVal) < 0.02 ? "active" : ""}`}
+                onClick={() => update({ uiScale: scaleVal })}
+              >
+                {Math.round(scaleVal * 100)}%
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* 4 Surface Styles */}
         <div className="appearance-section">
           <div className="appearance-label">Workspace Style</div>
           <div className="surface-style-grid">
             {SURFACE_STYLES.map((s) => {
               const active = config.surface === s.id;
-              const colors = config.mode === "dark" ? s.previewDark : s.previewLight;
+              const colors = resolveThemeMode(config.mode) === "dark" ? s.previewDark : s.previewLight;
               return (
                 <button
                   key={s.id}

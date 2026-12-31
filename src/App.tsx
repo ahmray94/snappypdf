@@ -51,6 +51,7 @@ import {
   AppearanceConfig,
   applyAppearanceToDom,
   loadAppearance,
+  resolveThemeMode,
   saveAppearance,
 } from "./utils/themeEngine";
 import {
@@ -59,6 +60,7 @@ import {
 } from "./utils/diagnostics";
 import {
   ExplorerActionPayload,
+  applyWebviewZoom,
   checkGithubUpdate,
   clearRecentFiles,
   detectDocKind,
@@ -76,6 +78,7 @@ import {
   subscribeExplorerAction,
   subscribeFileDrop,
   subscribeWindowCloseRequested,
+  syncNativeWindowTheme,
 } from "./utils/tauriBridge";
 
 const BatchModal = lazy(() =>
@@ -210,6 +213,16 @@ export default function App() {
   useEffect(() => {
     applyAppearanceToDom(appearance);
     saveAppearance(appearance);
+    void syncNativeWindowTheme(appearance.mode);
+    void applyWebviewZoom(appearance.uiScale);
+
+    if (appearance.mode !== "system" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onSchemeChange = () => applyAppearanceToDom(appearance);
+    mq.addEventListener?.("change", onSchemeChange);
+    return () => mq.removeEventListener?.("change", onSchemeChange);
   }, [appearance]);
 
   // Dragging split divider (rAF-throttled to avoid 60fps workspace re-renders)
@@ -1793,12 +1806,16 @@ export default function App() {
             onClick={() =>
               setAppearance((prev) => ({
                 ...prev,
-                mode: prev.mode === "light" ? "dark" : "light",
+                mode: resolveThemeMode(prev.mode) === "light" ? "dark" : "light",
               }))
             }
-            title="Toggle Light / Dark Theme"
+            title={
+              appearance.mode === "system"
+                ? `Following Windows Theme (${resolveThemeMode(appearance.mode)}) — click to switch`
+                : "Toggle Light / Dark Theme"
+            }
           >
-            {appearance.mode === "light" ? <Moon size={15} /> : <Sun size={15} />}
+            {resolveThemeMode(appearance.mode) === "light" ? <Moon size={15} /> : <Sun size={15} />}
           </button>
         </div>
       </header>

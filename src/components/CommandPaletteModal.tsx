@@ -31,6 +31,7 @@ import {
   AppearanceConfig,
   PALETTE_PRESETS,
   SURFACE_STYLES,
+  resolveThemeMode,
 } from "../utils/themeEngine";
 
 export interface CommandItem {
@@ -316,12 +317,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       {
         id: "act-toggle-mode",
         group: "Appearance",
-        label: appearance.mode === "light" ? "Switch to Dark Mode" : "Switch to Light Mode",
-        icon: appearance.mode === "light" ? <Moon size={15} /> : <Sun size={15} />,
+        label: resolveThemeMode(appearance.mode) === "light" ? "Switch to Dark Mode" : "Switch to Light Mode",
+        icon: resolveThemeMode(appearance.mode) === "light" ? <Moon size={15} /> : <Sun size={15} />,
         run: () =>
           onUpdateAppearance({
             ...appearance,
-            mode: appearance.mode === "light" ? "dark" : "light",
+            mode: resolveThemeMode(appearance.mode) === "light" ? "dark" : "light",
           }),
       }
     );

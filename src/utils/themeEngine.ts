@@ -1,7 +1,9 @@
-export type ThemeMode = "light" | "dark";
+export type ThemeMode = "light" | "dark" | "system";
 export type UiSurfaceStyle = "atelier" | "obsidian" | "nordic" | "minimal";
 export type CanvasBackdrop = "dots" | "solid" | "paper";
 export type UiDensity = "comfortable" | "compact";
+
+export const UI_SCALE_PRESETS = [0.85, 0.9, 1, 1.1, 1.2] as const;
 
 export interface PalettePreset {
   id: string;
@@ -29,6 +31,7 @@ export interface AppearanceConfig {
   customAccent: string;
   backdrop: CanvasBackdrop;
   density: UiDensity;
+  uiScale: number;
 }
 
 export const PALETTE_PRESETS: PalettePreset[] = [
@@ -152,7 +155,22 @@ export const DEFAULT_APPEARANCE: AppearanceConfig = {
   customAccent: "#0ea5e9",
   backdrop: "dots",
   density: "comfortable",
+  uiScale: 1,
 };
+
+export function resolveThemeMode(mode: ThemeMode): "light" | "dark" {
+  if (mode === "dark" || mode === "light") return mode;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "light";
+}
+
+function clampUiScale(raw: unknown): number {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(0.8, Math.min(1.35, Number(n.toFixed(2))));
+}
 
 const APPEARANCE_KEY = "snappypdf_appearance_v1";
 
@@ -162,7 +180,10 @@ export function loadAppearance(): AppearanceConfig {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<AppearanceConfig>;
       return {
-        mode: parsed.mode === "dark" ? "dark" : "light",
+        mode:
+          parsed.mode === "dark" || parsed.mode === "light" || parsed.mode === "system"
+            ? parsed.mode
+            : DEFAULT_APPEARANCE.mode,
         surface:
           parsed.surface && ["atelier", "obsidian", "nordic", "minimal"].includes(parsed.surface)
             ? parsed.surface
@@ -177,6 +198,7 @@ export function loadAppearance(): AppearanceConfig {
             ? parsed.backdrop
             : DEFAULT_APPEARANCE.backdrop,
         density: parsed.density === "compact" ? "compact" : "comfortable",
+        uiScale: clampUiScale(parsed.uiScale),
       };
     }
     // Migrate legacy light/dark theme seamlessly
@@ -226,18 +248,20 @@ function getContrastOnHex(hex: string): string {
 
 export function applyAppearanceToDom(cfg: AppearanceConfig): void {
   const root = document.documentElement;
-  root.setAttribute("data-theme", cfg.mode);
+  const resolvedMode = resolveThemeMode(cfg.mode);
+  root.setAttribute("data-theme", resolvedMode);
   root.setAttribute("data-surface", cfg.surface);
   root.setAttribute("data-backdrop", cfg.backdrop);
   root.setAttribute("data-density", cfg.density);
+  root.style.colorScheme = resolvedMode;
 
   const preset = PALETTE_PRESETS.find((p) => p.id === cfg.paletteId);
   let accent = cfg.customAccent;
-  let accentHover = shadeHex(cfg.customAccent, cfg.mode === "dark" ? 1.12 : 0.84);
+  let accentHover = shadeHex(cfg.customAccent, resolvedMode === "dark" ? 1.12 : 0.84);
 
   if (preset && cfg.paletteId !== "custom") {
-    accent = cfg.mode === "dark" ? preset.darkAccent : preset.lightAccent;
-    accentHover = cfg.mode === "dark" ? preset.darkHover : preset.lightHover;
+    accent = resolvedMode === "dark" ? preset.darkAccent : preset.lightAccent;
+    accentHover = resolvedMode === "dark" ? preset.darkHover : preset.lightHover;
   }
 
   const [r, g, b] = hexToRgbTuple(accent);
@@ -249,14 +273,14 @@ export function applyAppearanceToDom(cfg: AppearanceConfig): void {
   root.style.setProperty("--accent-rgb", `${r}, ${g}, ${b}`);
   root.style.setProperty(
     "--accent-soft",
-    `rgba(${r}, ${g}, ${b}, ${cfg.mode === "dark" ? "0.18" : "0.11"})`
+    `rgba(${r}, ${g}, ${b}, ${resolvedMode === "dark" ? "0.18" : "0.11"})`
   );
   root.style.setProperty(
     "--accent-ring",
-    `rgba(${r}, ${g}, ${b}, ${cfg.mode === "dark" ? "0.34" : "0.24"})`
+    `rgba(${r}, ${g}, ${b}, ${resolvedMode === "dark" ? "0.34" : "0.24"})`
   );
   root.style.setProperty(
     "--accent-tint",
-    `rgba(${r}, ${g}, ${b}, ${cfg.mode === "dark" ? "0.09" : "0.055"})`
+    `rgba(${r}, ${g}, ${b}, ${resolvedMode === "dark" ? "0.09" : "0.055"})`
   );
 }

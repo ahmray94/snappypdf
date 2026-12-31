@@ -19,6 +19,13 @@ import {
   createStarterPresentation,
   parsePptxBytes,
 } from "../utils/pptxIO";
+import {
+  DEFAULT_APPEARANCE,
+  applyAppearanceToDom,
+  loadAppearance,
+  resolveThemeMode,
+  saveAppearance,
+} from "../utils/themeEngine";
 import { SheetData } from "../types/document";
 
 describe("v1.6.0 Scan Cleanup & Smart Split (#2)", () => {
@@ -213,5 +220,33 @@ describe("v1.6.0 Editable PowerPoint Round-Trip (#6)", () => {
     expect(parsed.slides[2].notes).toBe("Remind team about deadline.");
     expect(parsed.slides[2].elements.some((el) => el.kind === "image")).toBe(true);
     expect(parsed.slides[2].bgColor.toLowerCase()).toBe("#f8fafc");
+  });
+});
+
+describe("v1.6.1 System Theme, Contrast & UI Scale", () => {
+  it("supports light, dark, system modes, clamps uiScale, and sets high-contrast --accent-on", () => {
+    localStorage.clear();
+    saveAppearance({ ...DEFAULT_APPEARANCE, mode: "system", uiScale: 5 });
+    const loaded = loadAppearance();
+    expect(loaded.mode).toBe("system");
+    expect(loaded.uiScale).toBe(1.35);
+
+    saveAppearance({ ...DEFAULT_APPEARANCE, mode: "dark", paletteId: "ink", uiScale: 0.2 });
+    const loadedLow = loadAppearance();
+    expect(loadedLow.uiScale).toBe(0.8);
+
+    // Bright Swiss Ink Dark accent (#f4f4f5) must pick dark text on accent buttons
+    applyAppearanceToDom(loadedLow);
+    expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    expect(document.documentElement.style.colorScheme).toBe("dark");
+    expect(document.documentElement.style.getPropertyValue("--accent-on")).toBe("#111827");
+
+    // Deep Ruby Light accent (#e11d48) must pick white text on accent buttons
+    applyAppearanceToDom({ ...DEFAULT_APPEARANCE, mode: "light", paletteId: "ruby" });
+    expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+    expect(document.documentElement.style.colorScheme).toBe("light");
+    expect(document.documentElement.style.getPropertyValue("--accent-on")).toBe("#ffffff");
+
+    expect(["light", "dark"]).toContain(resolveThemeMode("system"));
   });
 });

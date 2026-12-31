@@ -496,3 +496,24 @@ export async function setExplorerMenuInstalled(enabled: boolean): Promise<boolea
   const { invoke } = await import("@tauri-apps/api/core");
   return await invoke<boolean>("set_explorer_menu_installed", { enabled });
 }
+
+export async function syncNativeWindowTheme(mode: "light" | "dark" | "system"): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().setTheme(mode === "system" ? null : mode);
+  } catch {
+    // ignore if window theme API is unavailable
+  }
+}
+
+export async function applyWebviewZoom(scale: number): Promise<void> {
+  if (!isTauriEnv()) return;
+  const clamped = Math.max(0.8, Math.min(1.35, Number.isFinite(scale) ? scale : 1));
+  try {
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    await getCurrentWebview().setZoom(clamped);
+  } catch {
+    // ignore if webview zoom API is unavailable
+  }
+}

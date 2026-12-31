@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Read;
 use std::io::{BufWriter, Write};
 
 const GITHUB_REPO: &str = "ahmray94/snappypdf";
@@ -53,7 +55,10 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 #[tauri::command]
 pub async fn check_github_update() -> Result<UpdateCheckResult, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);
+        let url = format!(
+            "https://api.github.com/repos/{}/releases/latest",
+            GITHUB_REPO
+        );
         let mut body_bytes = Vec::new();
         winhttp_get_to_writer(&url, &mut body_bytes)?;
         let release: GitHubRelease = serde_json::from_slice(&body_bytes)
@@ -109,6 +114,25 @@ pub async fn download_and_install_update(
         return Err("Blocked untrusted update URL.".to_string());
     }
 
+    let (release_path, filename) = installer_url
+        .rsplit_once('/')
+        .ok_or_else(|| "Missing installer filename".to_string())?;
+    let tag = release_path
+        .strip_prefix(&expected_prefix)
+        .ok_or_else(|| "Missing release tag".to_string())?;
+    for part in [tag, filename] {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
+        {
+            return Err("Invalid release tag or installer filename".to_string());
+        }
+    }
+    let manifest_url = format!("{release_path}/SHA256SUMS.txt");
+    let filename = filename.to_owned();
     let is_msi = lower_url.ends_with(".msi");
     let pid = std::process::id();
     let file_name = if is_msi {
@@ -120,12 +144,24 @@ pub async fn download_and_install_update(
 
     let dl_path = temp_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let file = fs::File::create(&dl_path)
+        let mut manifest = Vec::new();
+        winhttp_get_to_writer(&manifest_url, &mut manifest)?;
+        let manifest = std::str::from_utf8(&manifest)
+            .map_err(|_| "Release checksum manifest is not UTF-8".to_string())?;
+        let expected = release_checksum(manifest, &filename)?;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dl_path)
             .map_err(|e| format!("Failed to create installer temp file: {}", e))?;
         let mut writer = BufWriter::with_capacity(64 * 1024, file);
-        let res = winhttp_get_to_writer(&installer_url, &mut writer)
-            .and_then(|_| writer.flush().map_err(|e| format!("Failed to flush installer: {}", e)));
+        let res = winhttp_get_to_writer(&installer_url, &mut writer).and_then(|_| {
+            writer
+                .flush()
+                .map_err(|e| format!("Failed to flush installer: {}", e))
+        });
         drop(writer);
+        let res = res.and_then(|_| verify_installer_checksum(&dl_path, expected));
         if res.is_err() {
             let _ = fs::remove_file(&dl_path);
         }
@@ -308,4 +344,48 @@ mod tests {
         assert!(!is_newer_version("0.5.0", "v0.4.9"));
         assert!(!is_newer_version("1.0.1", "dev-mod"));
     }
+}
+
+fn release_checksum<'a>(manifest: &'a str, filename: &str) -> Result<&'a str, String> {
+    let mut checksums = manifest
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .filter_map(|line| {
+            let (hash, name) = line.split_once("  ")?;
+            (name == filename).then_some(hash)
+        });
+    let hash = checksums
+        .next()
+        .ok_or_else(|| format!("No release checksum for {filename}"))?;
+    if checksums.next().is_some()
+        || hash.len() != 64
+        || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(format!("Invalid release checksum for {filename}"));
+    }
+    Ok(hash)
+}
+
+fn verify_installer_checksum(path: &std::path::Path, expected: &str) -> Result<(), String> {
+    let mut file = fs::File::open(path).map_err(|e| format!("Could not open installer: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|e| format!("Could not read installer: {e}"))?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if !digest.eq_ignore_ascii_case(expected) {
+        return Err("Installer does not match the published SHA-256 checksum".to_string());
+    }
+    Ok(())
 }

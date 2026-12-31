@@ -183,6 +183,13 @@ export const ProtectPdfModal: React.FC<{
   const mismatch = confirmPass.length > 0 && userPassword !== confirmPass;
   const canSubmit = userPassword.length > 0 && userPassword === confirmPass && !busy;
 
+  function protectPdf() {
+    if (!canSubmit) return;
+    const random = crypto.getRandomValues(new Uint8Array(32));
+    const ownerPassword = Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    onProtect({ userPassword, ownerPassword, allowPrint, allowCopy, allowModify });
+  }
+
   return (
     <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
       <div className="modal-card" style={{ width: 440 }} onClick={(e) => e.stopPropagation()}>
@@ -228,9 +235,7 @@ export const ProtectPdfModal: React.FC<{
               value={confirmPass}
               onChange={(e) => setConfirmPass(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && canSubmit) {
-                  onProtect({ userPassword, ownerPassword: userPassword, allowPrint, allowCopy, allowModify });
-                }
+                if (e.key === "Enter") protectPdf();
               }}
               style={{
                 height: 36,
@@ -269,9 +274,7 @@ export const ProtectPdfModal: React.FC<{
           <button
             className="icon-btn primary"
             disabled={!canSubmit}
-            onClick={() =>
-              onProtect({ userPassword, ownerPassword: userPassword, allowPrint, allowCopy, allowModify })
-            }
+            onClick={protectPdf}
           >
             <Lock size={14} /> {busy ? "Encrypting..." : "Encrypt & Save PDF"}
           </button>

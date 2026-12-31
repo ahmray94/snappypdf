@@ -2743,6 +2743,14 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const saveDocument = useCallback(
       async (saveAs = false) => {
         try {
+          const { PDFDocument } = await import("pdf-lib");
+          for (const source of sources.values()) {
+            const document = await PDFDocument.load(source, { ignoreEncryption: true });
+            if (document.isEncrypted) {
+              onNotify("Use Password Protect PDF to save edits to a password-protected copy.");
+              return;
+            }
+          }
           const redactedPageIds = new Set(
             annotations.filter((a) => a.kind === "redact").map((a) => a.pageId)
           );
@@ -2806,8 +2814,11 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     );
 
     const getSessionDraft = useCallback(async (): Promise<SessionDraftPayload | null> => {
+      const hasRedactions = annotations.some((annotation) => annotation.kind === "redact");
       try {
-        if (passwordRequired || pages.length === 0) return { bytes: tab.bytes };
+        if (passwordRequired || pages.length === 0) {
+          return hasRedactions ? { skipCheckpoint: true } : { bytes: tab.bytes };
+        }
         const bytes = await buildEditedPdfBytes(
           sources,
           pages,
@@ -2817,11 +2828,11 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           ocrLayersByPage,
           watermark,
           pageNumbers,
-          { permanentRedaction: false }
+          { permanentRedaction: true }
         );
         return { bytes };
       } catch {
-        return { bytes: tab.bytes };
+        return hasRedactions ? { skipCheckpoint: true } : { bytes: tab.bytes };
       }
     }, [
       passwordRequired,
@@ -3494,7 +3505,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                   title={sigVerify.message}
                 >
                   {sigVerify.valid ? <ShieldCheck size={13} /> : <ShieldAlert size={13} />}
-                  {sigVerify.valid ? `Signed: ${sigVerify.signerName}` : "Signature Invalid"}
+                  {sigVerify.valid ? "Signature intact · identity unverified" : "Signature Invalid"}
                 </span>
               </>
             )}

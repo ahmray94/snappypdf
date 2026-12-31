@@ -508,7 +508,7 @@ export function verifyPdfDigitalSignature(pdfBytes: Uint8Array): SignatureVerify
   const b1 = parseInt(brMatch[3], 10);
   const l1 = parseInt(brMatch[4], 10);
 
-  if (b0 !== 0 || l0 <= 0 || b1 <= l0 || b1 + l1 > pdfBytes.length) {
+  if (b0 !== 0 || l0 <= 0 || b1 <= l0 || b1 + l1 !== pdfBytes.length) {
     return { hasSignature: true, valid: false, message: "Invalid signature ByteRange." };
   }
 
@@ -605,7 +605,7 @@ export function verifyPdfDigitalSignature(pdfBytes: Uint8Array): SignatureVerify
       signerName,
       issuerName,
       message: valid
-        ? `Valid cryptographic signature by ${signerName} (document unmodified).`
+        ? `Signature matches the document bytes. Claimed signer: ${signerName}. Certificate trust has not been verified.`
         : "Signature integrity check failed — document may have been modified after signing.",
     };
   } catch (err) {

@@ -1,4 +1,4 @@
-export const HELP_GUIDE_VERSION = "1.6.1";
+export const HELP_GUIDE_VERSION = "1.6.2";
 
 export type HelpCategoryId =
   | "merge"

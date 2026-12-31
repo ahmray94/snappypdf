@@ -309,6 +309,11 @@ export default function App() {
           // Unsaved or modified document: capture live draft so upgrades & restarts never lose work
           const handle = editorRefs.current.get(t.id);
           const draft = handle?.getSessionDraft ? await handle.getSessionDraft() : null;
+          if (draft?.skipCheckpoint) {
+            persistedRecordMapRef.current.delete(t.id);
+            persistedVersionMapRef.current.delete(t.id);
+            continue;
+          }
 
           let rec: SessionTabRecord | null = null;
           if (draft?.draftHtml !== undefined) {

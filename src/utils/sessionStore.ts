@@ -2,6 +2,7 @@ import { DocKind, SheetData } from "../types/document";
 import { isTauriEnv } from "./tauriBridge";
 
 export interface SessionDraftPayload {
+  skipCheckpoint?: boolean;
   bytes?: Uint8Array;
   draftHtml?: string;
   draftSheets?: SheetData[];

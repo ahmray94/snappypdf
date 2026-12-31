@@ -42,6 +42,11 @@ describe("Digital Certificate Signing (PFX / PKCS#7)", () => {
     expect(verified.hasSignature).toBe(true);
     expect(verified.valid).toBe(true);
     expect(verified.signerName).toBe("Jane QA Signer");
+    expect(verified.message).toContain("Certificate trust has not been verified");
+
+    const appended = new Uint8Array(signedBytes.length + 1);
+    appended.set(signedBytes);
+    expect(verifyPdfDigitalSignature(appended).valid).toBe(false);
 
     // Flip a byte inside the signed document body (outside /Contents) and confirm tamper detection
     const tampered = signedBytes.slice();

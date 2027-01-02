@@ -168,6 +168,14 @@ export function loadCustomTemplates(): CustomSavedTemplate[] {
   }
 }
 
+export function saveCustomTemplatesList(templates: CustomSavedTemplate[]): void {
+  try {
+    localStorage.setItem(TEMPLATES_KEY, JSON.stringify(templates.slice(0, 20)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 export function saveCustomTemplate(
   tpl: Omit<CustomSavedTemplate, "id" | "createdAt">
 ): CustomSavedTemplate[] {
@@ -178,7 +186,7 @@ export function saveCustomTemplate(
     createdAt: Date.now(),
   };
   const updated = [next, ...existing].slice(0, 20);
-  localStorage.setItem(TEMPLATES_KEY, JSON.stringify(updated));
+  saveCustomTemplatesList(updated);
   return updated;
 }
 

@@ -91,7 +91,7 @@ export async function convertFileToPdfBytes(
     ]);
     const parsed = parseOutlookBytes(bytes, name);
     const html = outlookItemToHtml(parsed);
-    const base = name.replace(/\.(eml|ics|vcf)$/i, "");
+    const base = name.replace(/\.(eml|msg|ics|vcf)$/i, "");
     return await wordHtmlToPdfBytes(html, base);
   }
 

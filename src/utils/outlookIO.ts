@@ -1,4 +1,5 @@
 import { sanitizeHtml } from "./htmlSanitize";
+import { parseMsgBytes } from "./msgParser";
 
 export interface ParsedEmlAttachment {
   filename: string;
@@ -9,6 +10,7 @@ export interface ParsedEmlAttachment {
 
 export interface ParsedEml {
   kind: "eml";
+  sourceFormat?: "eml" | "msg";
   subject: string;
   from: string;
   to: string;
@@ -496,6 +498,7 @@ export function parseVcfBytes(bytes: Uint8Array): ParsedVcf {
 
 export function parseOutlookBytes(bytes: Uint8Array, filename: string): ParsedOutlookItem {
   const ext = filename.split(".").pop()?.toLowerCase() || "";
+  if (ext === "msg") return parseMsgBytes(bytes);
   if (ext === "ics") return parseIcsBytes(bytes);
   if (ext === "vcf") return parseVcfBytes(bytes);
   return parseEmlBytes(bytes);

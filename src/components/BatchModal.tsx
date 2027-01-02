@@ -61,6 +61,7 @@ export const BatchModal: React.FC<BatchModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [includeAutoToc, setIncludeAutoToc] = useState(true);
+  const [includePageNumbers, setIncludePageNumbers] = useState(false);
   const [ocrLanguages, setOcrLanguages] = useState<OcrLanguageInfo[]>([]);
   const [selectedOcrLang, setSelectedOcrLang] = useState("");
 
@@ -154,12 +155,14 @@ export const BatchModal: React.FC<BatchModalProps> = ({
         });
       }
 
+      let tocPageCountAdded = 0;
       if (includeAutoToc && outlines.length > 1) {
         setStatus("Generating clickable Table of Contents & Bookmarks...");
         const { tocBytes, tocPageCount } = await createTableOfContentsPdfBytes(
           outlines,
           "Packet Table of Contents"
         );
+        tocPageCountAdded = tocPageCount;
         const tocDoc = await PDFDocument.load(tocBytes);
         const tocPages = await combined.copyPages(tocDoc, tocDoc.getPageIndices());
         for (let t = tocPages.length - 1; t >= 0; t--) {
@@ -168,6 +171,29 @@ export const BatchModal: React.FC<BatchModalProps> = ({
         embedPdfOutlines(combined, shiftOutlinePageIndices(outlines, tocPageCount));
       } else if (outlines.length > 0) {
         embedPdfOutlines(combined, outlines);
+      }
+
+      if (includePageNumbers) {
+        setStatus("Adding continuous Page X of Y footers...");
+        const { StandardFonts, rgb } = await import("pdf-lib");
+        const font = await combined.embedFont(StandardFonts.Helvetica);
+        const allPages = combined.getPages();
+        const totalContentPages = Math.max(1, allPages.length - tocPageCountAdded);
+        for (let pIdx = tocPageCountAdded; pIdx < allPages.length; pIdx++) {
+          const pg = allPages[pIdx];
+          const num = pIdx - tocPageCountAdded + 1;
+          const label = `Page ${num} of ${totalContentPages}`;
+          const { width } = pg.getSize();
+          const tw = font.widthOfTextAtSize(label, 9.5);
+          pg.drawText(label, {
+            x: (width - tw) / 2,
+            y: 16,
+            size: 9.5,
+            font,
+            color: rgb(0.28, 0.33, 0.41),
+            opacity: 0.9,
+          });
+        }
       }
 
       setStatus("Finalizing combined PDF...");
@@ -396,15 +422,26 @@ export const BatchModal: React.FC<BatchModalProps> = ({
             color: "var(--text-secondary)",
           }}
         >
-          <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
-            <input
-              type="checkbox"
-              checked={includeAutoToc}
-              onChange={(e) => setIncludeAutoToc(e.target.checked)}
-              disabled={busy}
-            />
-            Auto-generate Table of Contents &amp; Bookmarks when combining
-          </label>
+          <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={includeAutoToc}
+                onChange={(e) => setIncludeAutoToc(e.target.checked)}
+                disabled={busy}
+              />
+              Auto-generate Table of Contents &amp; Bookmarks when combining
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={includePageNumbers}
+                onChange={(e) => setIncludePageNumbers(e.target.checked)}
+                disabled={busy}
+              />
+              Add continuous Page Numbers (Page 1 of N)
+            </label>
+          </div>
           {ocrLanguages.length > 0 && (
             <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
               OCR Language:

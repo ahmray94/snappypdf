@@ -65,7 +65,7 @@ export const OutlookItemViewer = forwardRef<EditorHandle, OutlookItemViewerProps
       if (!parsed) return;
       try {
         const html = outlookItemToHtml(parsed);
-        const base = tab.title.replace(/\.(eml|ics|vcf)$/i, "");
+        const base = tab.title.replace(/\.(eml|msg|ics|vcf)$/i, "");
         const pdfBytes = await wordHtmlToPdfBytes(html, base);
         onOpenNewPdfTab(`${base}.pdf`, pdfBytes);
         onNotify(`Converted ${tab.title} to PDF in a new tab!`);
@@ -113,6 +113,8 @@ export const OutlookItemViewer = forwardRef<EditorHandle, OutlookItemViewerProps
         ? "Calendar Invite (.ics)"
         : parsed?.kind === "vcf"
         ? "Contact Card (.vcf)"
+        : parsed?.kind === "eml" && parsed.sourceFormat === "msg"
+        ? "Outlook Email (.msg)"
         : "Email Message (.eml)";
 
     const safeEmailHtml = useMemo(() => {

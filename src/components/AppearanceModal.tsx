@@ -7,6 +7,7 @@ import {
   Maximize2,
   Monitor,
   Moon,
+  Package,
   Palette,
   RotateCcw,
   Sparkles,
@@ -43,6 +44,7 @@ interface AppearanceModalProps {
   onToggleZen: () => void;
   onToggleAutoUpdate: (enabled: boolean) => void;
   onOpenAbout: () => void;
+  onOpenOfficePack?: () => void;
   onNotify?: (msg: string) => void;
   onClose: () => void;
 }
@@ -55,6 +57,7 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
   onToggleZen,
   onToggleAutoUpdate,
   onOpenAbout,
+  onOpenOfficePack,
   onNotify,
   onClose,
 }) => {
@@ -344,6 +347,47 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({
                 onClick={handleToggleExplorerMenu}
               >
                 {explorerBusy ? "Saving..." : explorerMenuOn ? "Enabled" : "Enable"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Team & Multi-PC Office Pack */}
+        {onOpenOfficePack && (
+          <div className="appearance-section">
+            <div className="appearance-label">Team &amp; Multi-PC Office Pack</div>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                padding: "9px 11px",
+                borderRadius: 10,
+                border: "1px solid var(--border)",
+                background: "var(--bg-subtle)",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                <Package size={16} color="var(--accent)" style={{ flexShrink: 0 }} />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    Clone Office Setup Across PCs
+                  </div>
+                  <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                    Export or import stamps, snippets, templates, theme &amp; profile as one .snappypack file
+                  </div>
+                </div>
+              </div>
+              <button
+                className="icon-btn"
+                style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
+                onClick={() => {
+                  onClose();
+                  onOpenOfficePack();
+                }}
+              >
+                Export / Import
               </button>
             </div>
           </div>

@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  FolderSearch,
   Layers,
   LayoutTemplate,
   Mail,
@@ -29,6 +30,7 @@ interface HomeScreenProps {
   onNewTextDoc: () => void;
   onOpenBatch: () => void;
   onOpenScan: () => void;
+  onOpenFolderSearch: () => void;
   onOpenTemplates: () => void;
   onOpenMailMerge: () => void;
   onOpenPrintQueue: () => void;
@@ -63,6 +65,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onNewTextDoc,
   onOpenBatch,
   onOpenScan,
+  onOpenFolderSearch,
   onOpenTemplates,
   onOpenMailMerge,
   onOpenPrintQueue,
@@ -130,7 +133,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           or click to browse files &nbsp;•&nbsp; Ctrl+O
         </div>
         <div className="format-chips-row">
-          {["PDF", "TIFF / Fax", "DOCX / DOTX", "XLSX / XLSM / XLSB", "PPTX / PPSX", "EML / ICS / VCF", "MD / TXT / RTF", "Images"].map((f) => (
+          {["PDF", "TIFF / Fax", "DOCX / DOTX", "XLSX / XLS / XLSM", "PPTX / PPSX", "EML / MSG / ICS / VCF", "MD / TXT / RTF", "Images"].map((f) => (
             <span key={f} className="format-chip">
               {f}
             </span>
@@ -166,6 +169,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <div>
             <div className="quick-card-title">Batch Convert</div>
             <div className="quick-card-sub">Folder &amp; files → PDF</div>
+          </div>
+        </button>
+
+        <button className="quick-card" onClick={onOpenFolderSearch}>
+          <div className="quick-icon-badge" style={{ background: "rgba(8, 145, 178, 0.12)", color: "#0891b2" }}>
+            <FolderSearch size={18} />
+          </div>
+          <div>
+            <div className="quick-card-title">Search Folder</div>
+            <div className="quick-card-sub">Find text across all files</div>
           </div>
         </button>
 

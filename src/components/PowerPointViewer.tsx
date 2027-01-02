@@ -34,7 +34,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { DocumentTab } from "../types/document";
-import { EditorHandle } from "../types/editor";
+import { EditorHandle, JumpToTargetSpec } from "../types/editor";
 import { useInViewport } from "../hooks/useInViewport";
 import {
   PptxParagraph,
@@ -954,6 +954,15 @@ export const PowerPointViewer = forwardRef<EditorHandle, PowerPointViewerProps>(
         print: handlePrint,
         toggleSearch: () => setShowSearch((s) => !s),
         toggleSidebar: () => setShowSidebar((s) => !s),
+        jumpToTarget: (target: JumpToTargetSpec) => {
+          if (target.slideIndex !== undefined && pres) {
+            setCurrentIdx(Math.max(0, Math.min(pres.slides.length - 1, target.slideIndex)));
+          }
+          if (target.searchQuery) {
+            setShowSearch(true);
+            setSearchQuery(target.searchQuery);
+          }
+        },
         getSessionDraft: async () =>
           pres && hasEditedRef.current ? { bytes: await buildPptxBytes(pres) } : null,
       }),

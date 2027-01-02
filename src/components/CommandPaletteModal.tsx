@@ -9,6 +9,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  FolderSearch,
   HelpCircle,
   Info,
   Layers,
@@ -16,6 +17,7 @@ import {
   Mail,
   Maximize2,
   Moon,
+  Package,
   Palette,
   Printer,
   RefreshCw,
@@ -56,6 +58,8 @@ interface CommandPaletteModalProps {
   onBrowseOpen: () => void;
   onOpenScan: () => void;
   onOpenBatch: () => void;
+  onOpenFolderSearch: () => void;
+  onOpenOfficePack: () => void;
   onNewPdf: () => void;
   onNewWord: () => void;
   onNewExcel: () => void;
@@ -92,6 +96,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   onBrowseOpen,
   onOpenScan,
   onOpenBatch,
+  onOpenFolderSearch,
+  onOpenOfficePack,
   onNewPdf,
   onNewWord,
   onNewExcel,
@@ -158,6 +164,23 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         label: "Batch Convert & Combine Folder to PDF",
         icon: <Layers size={15} />,
         run: onOpenBatch,
+      },
+      {
+        id: "act-folder-search",
+        group: "Actions",
+        label: "Search Across Folder (Filing Cabinet)...",
+        subtitle: "Find text offline across PDF, Word, Excel, PPTX, Outlook & Text",
+        shortcut: "Ctrl+Shift+F",
+        icon: <FolderSearch size={15} color="#0891b2" />,
+        run: onOpenFolderSearch,
+      },
+      {
+        id: "act-office-pack",
+        group: "Workspace",
+        label: "Office Pack — Export / Import Team Setup (.snappypack)...",
+        subtitle: "Clone stamps, snippets, templates, theme & profile to another PC",
+        icon: <Package size={15} color="var(--accent)" />,
+        run: onOpenOfficePack,
       },
       {
         id: "act-new-pdf",
@@ -381,6 +404,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     onBrowseOpen,
     onOpenScan,
     onOpenBatch,
+    onOpenFolderSearch,
+    onOpenOfficePack,
     onNewPdf,
     onNewWord,
     onNewExcel,

@@ -9,7 +9,7 @@ pub const SUPPORTED_EXTENSIONS: &[&str] = &[
     "docx", "dotx", "docm", "dotm",
     "xlsx", "xls", "xlsm", "xlsb", "xltx", "xltm", "csv",
     "pptx", "ppsx", "potx", "pptm", "ppsm",
-    "eml", "ics", "vcf",
+    "eml", "msg", "ics", "vcf",
     "txt", "md", "markdown", "rtf", "json", "log",
 ];
 
@@ -142,6 +142,85 @@ pub async fn list_supported_files_in_dir(dir: String) -> Result<Vec<String>, Str
     .map_err(|e| format!("Directory scan task failed: {}", e))?
 }
 
+fn should_skip_search_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        ".git" | "node_modules" | "target" | "$recycle.bin" | "system volume information"
+    )
+}
+
+fn collect_supported_files_impl(
+    root: &Path,
+    include_subfolders: bool,
+    max_files: usize,
+) -> Result<Vec<String>, String> {
+    if !root.is_dir() {
+        return Err(format!("Folder does not exist: '{}'", root.display()));
+    }
+    let cap = max_files.clamp(1, 2000);
+    let max_depth: usize = if include_subfolders { 12 } else { 0 };
+    let mut files = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        if files.len() >= cap {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if files.len() >= cap {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if ft.is_dir() {
+                if depth < max_depth {
+                    let skip = entry
+                        .file_name()
+                        .to_str()
+                        .map(should_skip_search_dir)
+                        .unwrap_or(false);
+                    if !skip {
+                        stack.push((path, depth + 1));
+                    }
+                }
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if SUPPORTED_EXTENSIONS.contains(&ext.to_lowercase().as_str()) {
+                    if let Some(s) = path.to_str() {
+                        files.push(s.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    files.sort_by_cached_key(|s| s.to_lowercase());
+    Ok(files)
+}
+
+#[tauri::command]
+pub async fn list_supported_files_recursive(
+    dir: String,
+    include_subfolders: bool,
+    max_files: Option<usize>,
+) -> Result<Vec<String>, String> {
+    let limit = max_files.unwrap_or(500);
+    tauri::async_runtime::spawn_blocking(move || {
+        collect_supported_files_impl(Path::new(&dir), include_subfolders, limit)
+    })
+    .await
+    .map_err(|e| format!("Recursive directory scan task failed: {}", e))?
+}
+
 pub fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -218,5 +297,32 @@ mod tests {
             .join("snappypdf_nonexistent_dir_999999")
             .join("doc.pdf");
         assert!(write_file_atomically(&missing, b"hello").is_err());
+    }
+
+    #[test]
+    fn test_collect_supported_files_recursive_skips_git() {
+        let root = std::env::temp_dir().join(format!(
+            "snappypdf_rec_scan_test_{}_{}",
+            std::process::id(),
+            ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join("top.pdf"), b"%PDF").unwrap();
+        fs::write(root.join("sub").join("nested.msg"), b"msg").unwrap();
+        fs::write(root.join("sub").join("ignored.bin"), b"bin").unwrap();
+        fs::write(root.join(".git").join("hidden.txt"), b"git").unwrap();
+
+        let top_only = collect_supported_files_impl(&root, false, 100).unwrap();
+        assert_eq!(top_only.len(), 1);
+        assert!(top_only[0].ends_with("top.pdf"));
+
+        let rec = collect_supported_files_impl(&root, true, 100).unwrap();
+        assert_eq!(rec.len(), 2);
+        assert!(rec.iter().any(|p| p.ends_with("top.pdf")));
+        assert!(rec.iter().any(|p| p.ends_with("nested.msg")));
+        assert!(!rec.iter().any(|p| p.contains(".git")));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

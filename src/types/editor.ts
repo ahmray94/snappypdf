@@ -17,6 +17,22 @@ export interface AppendableFile {
   bytes: Uint8Array;
 }
 
+export interface AppendFilesOptions {
+  position?: DropInsertPosition;
+  addBookmarks?: boolean;
+  addTocPage?: boolean;
+  addPageNumbers?: boolean;
+  tocTitle?: string;
+}
+
+export interface JumpToTargetSpec {
+  pageIndex?: number;
+  sheetIndex?: number;
+  slideIndex?: number;
+  lineNumber?: number;
+  searchQuery?: string;
+}
+
 export interface AppendFilesResult {
   addedPages: number;
   mergedFiles: number;
@@ -33,8 +49,9 @@ export interface EditorHandle {
   getSessionDraft?: () => Promise<SessionDraftPayload | null>;
   appendFiles?: (
     files: AppendableFile[],
-    position?: DropInsertPosition
+    positionOrOptions?: DropInsertPosition | AppendFilesOptions
   ) => Promise<AppendFilesResult>;
+  jumpToTarget?: (target: JumpToTargetSpec) => void;
   autoFillProfile?: (profile: OfficeAutoFillProfile) => number;
   insertTextAnnotation?: (text: string) => void;
 }

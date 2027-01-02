@@ -45,7 +45,7 @@ import {
   SheetCondFormatRule,
   SheetData,
 } from "../types/document";
-import { EditorHandle } from "../types/editor";
+import { EditorHandle, JumpToTargetSpec } from "../types/editor";
 import {
   DEFAULT_COL_WIDTH,
   colIndexToLetter,
@@ -815,6 +815,15 @@ export const ExcelEditor = forwardRef<EditorHandle, ExcelEditorProps>(
         exportPdf: handleExportPdf,
         print: () => window.print(),
         toggleSearch: () => setShowSearch((s) => !s),
+        jumpToTarget: (target: JumpToTargetSpec) => {
+          if (target.sheetIndex !== undefined && sheets[target.sheetIndex]) {
+            setActiveSheetIdx(target.sheetIndex);
+          }
+          if (target.searchQuery) {
+            setShowSearch(true);
+            setFilterText(target.searchQuery);
+          }
+        },
         getSessionDraft: async () => ({ draftSheets: sheets }),
       }),
       [handleSave, handleExportPdf, sheets]

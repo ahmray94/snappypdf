@@ -49,7 +49,7 @@ export function detectDocKind(filename: string): DocKind | null {
   if (["docx", "dotx", "docm", "dotm"].includes(ext)) return "docx";
   if (["xlsx", "xls", "xlsm", "xlsb", "xltx", "xltm", "csv"].includes(ext)) return "xlsx";
   if (["pptx", "ppsx", "potx", "pptm", "ppsm"].includes(ext)) return "pptx";
-  if (["eml", "ics", "vcf"].includes(ext)) return "outlook";
+  if (["eml", "msg", "ics", "vcf"].includes(ext)) return "outlook";
   if (TEXT_EXTENSIONS.includes(ext)) return "text";
   return null;
 }
@@ -122,6 +122,7 @@ export async function pickOpenFiles(
               "pptm",
               "ppsm",
               "eml",
+              "msg",
               "ics",
               "vcf",
               "txt",
@@ -143,7 +144,7 @@ export async function pickOpenFiles(
           { name: "Word Documents", extensions: ["docx", "dotx", "docm", "dotm"] },
           { name: "Excel & CSV", extensions: ["xlsx", "xls", "xlsm", "xlsb", "xltx", "xltm", "csv"] },
           { name: "PowerPoint Presentations", extensions: ["pptx", "ppsx", "potx", "pptm", "ppsm"] },
-          { name: "Outlook Email, Calendar & Contacts", extensions: ["eml", "ics", "vcf"] },
+          { name: "Outlook Email, Calendar & Contacts", extensions: ["eml", "msg", "ics", "vcf"] },
           { name: "Text, Markdown & RTF", extensions: TEXT_EXTENSIONS },
           { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "gif"] },
         ];
@@ -283,6 +284,20 @@ export async function listSupportedFilesInDir(dir: string): Promise<string[]> {
   if (!isTauriEnv()) return [];
   const { invoke } = await import("@tauri-apps/api/core");
   return await invoke<string[]>("list_supported_files_in_dir", { dir });
+}
+
+export async function listSupportedFilesRecursive(
+  dir: string,
+  includeSubfolders = true,
+  maxFiles = 500
+): Promise<string[]> {
+  if (!isTauriEnv()) return [];
+  const { invoke } = await import("@tauri-apps/api/core");
+  return await invoke<string[]>("list_supported_files_recursive", {
+    dir,
+    includeSubfolders,
+    maxFiles,
+  });
 }
 
 export async function checkGithubUpdate(): Promise<UpdateCheckResult> {

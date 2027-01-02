@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  FolderSearch,
   HelpCircle,
   Info,
   Layers,
@@ -24,7 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { DocumentTab, RecentFile, SheetData, UpdateCheckResult } from "./types/document";
-import { DropInsertPosition, EditorHandle, PendingDropItem } from "./types/editor";
+import { DropInsertPosition, EditorHandle, JumpToTargetSpec, PendingDropItem } from "./types/editor";
 import { HomeScreen } from "./components/HomeScreen";
 import { ConfirmModal } from "./components/ConfirmModal";
 import { TabPane } from "./components/TabPane";
@@ -122,6 +123,12 @@ const SnippetsModal = lazy(() =>
 const PrintQueueModal = lazy(() =>
   import("./components/PrintQueueModal").then((m) => ({ default: m.PrintQueueModal }))
 );
+const OfficePackModal = lazy(() =>
+  import("./components/OfficePackModal").then((m) => ({ default: m.OfficePackModal }))
+);
+const FolderSearchModal = lazy(() =>
+  import("./components/FolderSearchModal").then((m) => ({ default: m.FolderSearchModal }))
+);
 
 function tabUid(): string {
   return "tab-" + Math.random().toString(36).slice(2, 9) + Date.now().toString(36);
@@ -153,6 +160,8 @@ export default function App() {
   } | null>(null);
   const [showSnippetsModal, setShowSnippetsModal] = useState(false);
   const [showPrintQueue, setShowPrintQueue] = useState(false);
+  const [showOfficePackModal, setShowOfficePackModal] = useState(false);
+  const [showFolderSearchModal, setShowFolderSearchModal] = useState(false);
   const [zenMode, setZenMode] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [showBatchModal, setShowBatchModal] = useState(false);
@@ -529,6 +538,62 @@ export default function App() {
     [openPickedFile, notify]
   );
 
+  const openFileAtLocation = useCallback(
+    async (filePath: string, target: JumpToTargetSpec) => {
+      let tabId: string | null = null;
+      const existing = tabsRef.current.find((t) => t.path === filePath);
+      if (existing) {
+        tabId = existing.id;
+        const { splitActive: sa, splitTabId: stId } = splitStateRef.current;
+        if (sa && existing.id === stId) {
+          setFocusedPane("right");
+        } else {
+          setActiveTabId(existing.id);
+          setFocusedPane("left");
+        }
+      } else {
+        try {
+          const name = getFileNameFromPath(filePath);
+          const kind = detectDocKind(name);
+          if (!kind) {
+            notify(`Unsupported file type: ${name}`);
+            return;
+          }
+          const bytes = await readFileBytes(filePath);
+          const id = tabUid();
+          setRecentFiles(recordRecentFile(filePath, name, kind));
+          placeTabInWorkspace({
+            id,
+            title: name,
+            path: filePath,
+            kind,
+            bytes,
+            dirty: false,
+          });
+          tabId = id;
+        } catch (err) {
+          notify(`Could not open ${getFileNameFromPath(filePath)}: ${String(err)}`);
+          return;
+        }
+      }
+
+      if (tabId) {
+        const finalId = tabId;
+        let tries = 0;
+        const tryJump = () => {
+          const ed = editorRefs.current.get(finalId);
+          if (ed?.jumpToTarget) {
+            ed.jumpToTarget(target);
+          } else if (tries++ < 25) {
+            window.setTimeout(tryJump, 120);
+          }
+        };
+        window.setTimeout(tryJump, 160);
+      }
+    },
+    [notify, placeTabInWorkspace]
+  );
+
   const openPathsRef = useRef(openPaths);
   openPathsRef.current = openPaths;
 
@@ -554,6 +619,8 @@ export default function App() {
     showAboutModal ||
     showHelpModal ||
     showCompareModal ||
+    showOfficePackModal ||
+    showFolderSearchModal ||
     templatesModalTab !== null;
 
   const updateDropMergeAuto = useCallback(
@@ -582,7 +649,8 @@ export default function App() {
       targetTitle: string,
       items: PendingDropItem[],
       position: DropInsertPosition,
-      printAfter = false
+      printAfter = false,
+      packetOpts?: { addBookmarks: boolean; addTocPage: boolean; addPageNumbers: boolean }
     ) => {
       const editor = editorRefs.current.get(targetTabId);
       if (!editor?.appendFiles) {
@@ -618,7 +686,10 @@ export default function App() {
         }
 
         setMergeDropProgress(`Merging ${loaded.length} file(s) into ${targetTitle}...`);
-        const res = await editor.appendFiles(loaded, position);
+        const res = await editor.appendFiles(
+          loaded,
+          packetOpts ? { position, ...packetOpts } : position
+        );
         const totalFailed = readErrors.length + res.failedFiles.length;
         setPendingDrop(null);
 
@@ -1455,6 +1526,9 @@ export default function App() {
       if (k === "k") {
         e.preventDefault();
         setShowCommandPalette((s) => !s);
+      } else if (k === "f" && e.shiftKey) {
+        e.preventDefault();
+        setShowFolderSearchModal(true);
       } else if (e.key === "\\") {
         e.preventDefault();
         setZenMode((z) => !z);
@@ -1721,6 +1795,13 @@ export default function App() {
           >
             <Layers size={15} /> Batch
           </button>
+          <button
+            className={`icon-btn ${showFolderSearchModal ? "active" : ""}`}
+            onClick={() => setShowFolderSearchModal(true)}
+            title="Search Across Folder / Filing Cabinet (Ctrl+Shift+F)"
+          >
+            <FolderSearch size={15} />
+          </button>
 
           {activeTab && (
             <>
@@ -1838,6 +1919,7 @@ export default function App() {
             onNewTextDoc={handleNewTextDoc}
             onOpenBatch={() => setShowBatchModal(true)}
             onOpenScan={() => setShowScanModal(true)}
+            onOpenFolderSearch={() => setShowFolderSearchModal(true)}
             onOpenTemplates={() => setTemplatesModalTab("templates")}
             onOpenMailMerge={() => setMailMergeCtx({})}
             onOpenPrintQueue={() => setShowPrintQueue(true)}
@@ -2011,13 +2093,14 @@ export default function App() {
             }
             onChangePosition={updateDropInsertPos}
             onChangeRememberAutoMerge={(val) => updateDropMergeAuto(val, false)}
-            onMerge={(printAfter) =>
+            onMerge={(printAfter, packetOpts) =>
               mergeDropItemsIntoPdf(
                 pendingDrop.targetTabId,
                 pendingDrop.targetTitle,
                 pendingDrop.items,
                 dropInsertPos,
-                printAfter
+                printAfter,
+                packetOpts
               )
             }
             onOpenSeparateTabs={async () => {
@@ -2054,6 +2137,7 @@ export default function App() {
             onToggleZen={() => setZenMode((z) => !z)}
             onToggleAutoUpdate={handleToggleAutoUpdate}
             onOpenAbout={() => setShowAboutModal(true)}
+            onOpenOfficePack={() => setShowOfficePackModal(true)}
             onNotify={notify}
             onClose={() => setShowAppearanceModal(false)}
           />
@@ -2132,6 +2216,8 @@ export default function App() {
             onBrowseOpen={handleBrowseOpen}
             onOpenScan={() => setShowScanModal(true)}
             onOpenBatch={() => setShowBatchModal(true)}
+            onOpenFolderSearch={() => setShowFolderSearchModal(true)}
+            onOpenOfficePack={() => setShowOfficePackModal(true)}
             onNewPdf={handleNewBlankPdf}
             onNewWord={handleNewWordDoc}
             onNewExcel={handleNewSpreadsheet}
@@ -2242,6 +2328,22 @@ export default function App() {
             onOpenNewPdfTab={openGeneratedPdfTab}
             onNotify={notify}
             onClose={() => setShowPrintQueue(false)}
+          />
+        )}
+
+        {showOfficePackModal && (
+          <OfficePackModal
+            onAppearanceApplied={(next) => setAppearance(next)}
+            onNotify={notify}
+            onClose={() => setShowOfficePackModal(false)}
+          />
+        )}
+
+        {showFolderSearchModal && (
+          <FolderSearchModal
+            onOpenMatch={openFileAtLocation}
+            onNotify={notify}
+            onClose={() => setShowFolderSearchModal(false)}
           />
         )}
 

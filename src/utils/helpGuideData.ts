@@ -1,4 +1,4 @@
-export const HELP_GUIDE_VERSION = "1.6.2";
+export const HELP_GUIDE_VERSION = "1.7.0";
 
 export type HelpCategoryId =
   | "merge"
@@ -92,17 +92,17 @@ export const HELP_CARDS: HelpFeatureCard[] = [
   {
     id: "drag-drop-merge",
     category: "merge",
-    title: "Drag & Drop 10+ PDFs Into Your Open PDF",
-    badge: "New in v0.9",
+    title: "Drag & Drop 10+ PDFs & Smart Packet Builder",
+    badge: "Updated in v1.7",
     accent: "#e11d48",
     iconName: "files",
     summary:
-      "Have 10 or more PDFs to combine and print? Select them all in Windows Explorer and drop them right onto your open PDF window.",
+      "Have 10 or more PDFs to combine and print? Select them all in Windows Explorer and drop them right onto your open PDF window — optionally generating Bookmarks, a Table of Contents cover page, and continuous page numbers.",
     flowSteps: [
       "Open 1st PDF",
       "Select 10+ files in Explorer",
       "Drag & drop onto window",
-      "Auto-sorted 1–10",
+      "Pick TOC / Bookmarks / Page #",
       "Click Merge or Merge & Print",
     ],
     bullets: [
@@ -542,20 +542,20 @@ export const HELP_CARDS: HelpFeatureCard[] = [
   {
     id: "outlook-office-variants",
     category: "office",
-    title: "Outlook Emails (.eml), Invites (.ics), Contacts (.vcf) & More Office Variants",
-    badge: "New in v1.4.1",
+    title: "Outlook Emails (.eml, .msg), Invites (.ics), Contacts (.vcf) & Legacy .xls",
+    badge: "Updated in v1.7",
     accent: "#0284c7",
     iconName: "notes",
     summary:
-      "Open saved emails, calendar invites, contact cards, templates, and macro-enabled Office files without installing Microsoft Office or Outlook.",
+      "Open native Outlook .msg files, .eml messages, calendar invites, contact cards, legacy .xls spreadsheets, templates, and macro-enabled Office files without installing Microsoft Office or Outlook.",
     bullets: [
       {
-        label: "Outlook Viewer (.eml, .ics, .vcf)",
-        detail: "Reads formatted HTML or plain-text emails with attachments (open attached PDFs/Word/Excel straight in SnappyPDF or save them), .ics calendar invites, and .vcf contact cards.",
+        label: "Outlook Viewer (.eml, .msg, .ics, .vcf)",
+        detail: "Reads formatted HTML, plain-text, or compressed-RTF emails with attachments (open attached PDFs/Word/Excel straight in SnappyPDF or save them), .ics calendar invites, and .vcf contact cards.",
       },
       {
         label: "More Word, Excel & PowerPoint Formats",
-        detail: "Now opens .dotx/.docm/.dotm (Word), .xlsm/.xlsb/.xltx/.xltm (Excel), and .ppsx/.potx/.pptm/.ppsm (PowerPoint) safely — without running macros or overwriting original templates.",
+        detail: "Now opens .dotx/.docm/.dotm (Word), .xls/.xlsm/.xlsb/.xltx/.xltm (Excel), and .ppsx/.potx/.pptm/.ppsm (PowerPoint) safely — without running macros or overwriting original templates.",
       },
       {
         label: "Convert & Combine Anywhere",
@@ -694,6 +694,30 @@ export const HELP_CARDS: HelpFeatureCard[] = [
     ],
   },
   {
+    id: "folder-wide-search",
+    category: "workspace",
+    title: "Folder-Wide Document Search (Filing Cabinet)",
+    badge: "New in v1.7",
+    accent: "#0891b2",
+    iconName: "folder",
+    summary:
+      "Press Ctrl+Shift+F or click Search Folder on Home to search across an entire folder (and subfolders) of PDFs, Word docs, Excel sheets, PowerPoint decks, Outlook .eml/.msg emails, and Notes — 100% offline.",
+    bullets: [
+      { label: "Click-to-Open & Jump", detail: "Clicking any match opens the file straight to the exact PDF page, Excel sheet, or PowerPoint slide." },
+      { label: "Filter by File Type", detail: "Narrow hits to PDF, Word, Excel, PPTX, Outlook, or Text, with live streaming results and Stop control." },
+    ],
+  },
+  {
+    id: "office-pack-sync",
+    category: "workspace",
+    title: "1-Click Office Pack Export / Import (.snappypack)",
+    badge: "New in v1.7",
+    accent: "#6366f1",
+    iconName: "templates",
+    summary:
+      "Open Appearance Studio → Team & Multi-PC Office Pack to export your custom stamps, logos, snippets vault, saved templates, theme, default PDF zoom & office profile as one .snappypack file — and import (Merge or Replace) on any other office PC in seconds.",
+  },
+  {
     id: "appearance-studio",
     category: "workspace",
     title: "Appearance & Palette Studio",
@@ -726,6 +750,7 @@ export const HELP_SHORTCUT_GROUPS: Array<{
       { keys: "Ctrl + S / Ctrl + Shift + S", desc: "Save / Save As" },
       { keys: "Ctrl + P", desc: "Open Smart Print Studio" },
       { keys: "Ctrl + F", desc: "Find / Find & Replace" },
+      { keys: "Ctrl + Shift + F", desc: "Search Across Folder (Filing Cabinet)" },
       { keys: "Ctrl + B", desc: "Toggle Pages / Slides Sidebar" },
       { keys: "Ctrl + \\", desc: "Toggle Zen Focus Mode" },
       { keys: "Ctrl + W", desc: "Close Active Tab" },

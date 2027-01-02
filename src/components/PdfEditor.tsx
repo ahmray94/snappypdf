@@ -156,7 +156,13 @@ import {
   matchFormFieldToProfile,
 } from "../utils/templatesAndAutofill";
 import { SessionDraftPayload } from "../utils/sessionStore";
-import { AppendableFile, AppendFilesResult, EditorHandle } from "../types/editor";
+import {
+  AppendFilesOptions,
+  AppendFilesResult,
+  AppendableFile,
+  EditorHandle,
+  JumpToTargetSpec,
+} from "../types/editor";
 import { useInViewport } from "../hooks/useInViewport";
 
 export type { AppendableFile, AppendFilesResult, EditorHandle };
@@ -1020,6 +1026,8 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const [sidebarTab, setSidebarTab] = useState<"pages" | "review" | "outline">("pages");
     const [reviewFilter, setReviewFilter] = useState<"all" | ReviewItemStatus>("all");
     const [outlineNodes, setOutlineNodes] = useState<PdfOutlineNode[]>([]);
+    const outlineNodesRef = useRef(outlineNodes);
+    outlineNodesRef.current = outlineNodes;
     const [outlinesModified, setOutlinesModified] = useState(false);
     const [showSmartRedactModal, setShowSmartRedactModal] = useState(false);
     const [formDesignerActive, setFormDesignerActive] = useState(false);
@@ -2607,7 +2615,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
     const appendFiles = useCallback(
       async (
         files: AppendableFile[],
-        position: DropInsertPosition = "end"
+        positionOrOptions: DropInsertPosition | AppendFilesOptions = "end"
       ): Promise<AppendFilesResult> => {
         if (files.length === 0) {
           return { addedPages: 0, mergedFiles: 0, failedFiles: [] };
@@ -2621,10 +2629,20 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
           };
         }
 
+        const opts: AppendFilesOptions =
+          typeof positionOrOptions === "string"
+            ? { position: positionOrOptions, addBookmarks: true, addTocPage: false, addPageNumbers: false }
+            : positionOrOptions;
+        const position: DropInsertPosition = opts.position || "end";
+        const addBookmarks = opts.addBookmarks ?? true;
+        const addTocPage = Boolean(opts.addTocPage);
+        const addPageNumbers = Boolean(opts.addPageNumbers);
+
         const nextSources = new Map(sourcesRef.current);
         const nextProxies = new Map(proxiesRef.current);
         const newProxies: pdfjsLib.PDFDocumentProxy[] = [];
         const addedPages: PageSpec[] = [];
+        const mergedEntries: Array<{ title: string; offsetInAdded: number; pageCount: number }> = [];
         const failedFiles: string[] = [];
         let mergedFiles = 0;
 
@@ -2642,6 +2660,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
               proxy.destroy().catch(() => {});
               continue;
             }
+            const offsetInAdded = addedPages.length;
             newProxies.push(proxy);
             nextSources.set(srcId, pdfBytes);
             nextProxies.set(srcId, proxy);
@@ -2653,6 +2672,11 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
                 rotation: 0,
               });
             }
+            mergedEntries.push({
+              title: file.name.replace(/\.[^.]+$/, ""),
+              offsetInAdded,
+              pageCount: proxy.numPages,
+            });
             mergedFiles++;
           } catch {
             failedFiles.push(file.name);
@@ -2667,25 +2691,105 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         }
 
         if (addedPages.length > 0) {
+          const prevPages = pagesRef.current;
+          let insertIdx = prevPages.length;
+          if (position === "afterCurrent" && activePageIdRef.current) {
+            const foundIdx = prevPages.findIndex((p) => p.id === activePageIdRef.current);
+            if (foundIdx >= 0) insertIdx = foundIdx + 1;
+          }
+
+          let combinedPages = [...prevPages];
+          combinedPages.splice(insertIdx, 0, ...addedPages);
+
+          let nextOutlines: PdfOutlineNode[] | null = null;
+          let tocFirstPageId: string | null = null;
+
+          if (addBookmarks || addTocPage) {
+            const existingOutlines = outlineNodesRef.current;
+            const seeded: PdfOutlineNode[] =
+              existingOutlines.length > 0
+                ? existingOutlines.map((n) => ({
+                    ...n,
+                    pageIndex:
+                      n.pageIndex !== null && n.pageIndex >= insertIdx
+                        ? n.pageIndex + addedPages.length
+                        : n.pageIndex,
+                    items: n.items ? shiftOutlinePageIndices(n.items, 0) : [],
+                  }))
+                : prevPages.length > 0
+                ? [{ title: tab.title.replace(/\.[^.]+$/, ""), pageIndex: 0, items: [] }]
+                : [];
+
+            const addedNodes: PdfOutlineNode[] = mergedEntries.map((entry) => ({
+              title: entry.title || "Merged File",
+              pageIndex: insertIdx + entry.offsetInAdded,
+              items: [],
+            }));
+
+            nextOutlines = [...seeded, ...addedNodes].sort(
+              (a, b) => (a.pageIndex ?? 0) - (b.pageIndex ?? 0)
+            );
+
+            if (addTocPage && nextOutlines.length > 0) {
+              try {
+                const { tocBytes, tocPageCount } = await createTableOfContentsPdfBytes(
+                  nextOutlines,
+                  opts.tocTitle || "Packet Table of Contents"
+                );
+                const tocSrcId = `toc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                const tocProxy = await pdfjsLib.getDocument({ data: tocBytes.slice() }).promise;
+                if (isMountedRef.current) {
+                  newProxies.push(tocProxy);
+                  nextSources.set(tocSrcId, tocBytes);
+                  nextProxies.set(tocSrcId, tocProxy);
+                  const tocSpecs: PageSpec[] = Array.from({ length: tocPageCount }, (_, i) => ({
+                    id: `p-${tocSrcId}-${i}`,
+                    sourceId: tocSrcId,
+                    sourcePageIndex: i,
+                    rotation: 0,
+                  }));
+                  tocFirstPageId = tocSpecs[0]?.id || null;
+                  combinedPages = [...tocSpecs, ...combinedPages];
+                  nextOutlines = shiftOutlinePageIndices(nextOutlines, tocPageCount);
+                } else {
+                  tocProxy.destroy().catch(() => {});
+                }
+              } catch {
+                // Keep merged pages & bookmarks even if TOC generation fails
+              }
+            }
+          }
+
+          if (!isMountedRef.current) {
+            for (const p of newProxies) {
+              p.destroy().catch(() => {});
+            }
+            return { addedPages: 0, mergedFiles: 0, failedFiles: [] };
+          }
+
           pushHistoryRef.current();
           setSources(nextSources);
           setProxies(nextProxies);
-          setPages((prev) => {
-            if (position === "afterCurrent" && activePageIdRef.current) {
-              const idx = prev.findIndex((p) => p.id === activePageIdRef.current);
-              if (idx >= 0) {
-                const copy = [...prev];
-                copy.splice(idx + 1, 0, ...addedPages);
-                return copy;
-              }
-            }
-            return [...prev, ...addedPages];
-          });
+          setPages(combinedPages);
+          if (nextOutlines) {
+            setOutlineNodes(nextOutlines);
+            setOutlinesModified(true);
+          }
+          if (addPageNumbers) {
+            setPageNumbers((prev) => ({
+              ...prev,
+              enabled: true,
+              skipFirstPage: addTocPage && Boolean(tocFirstPageId),
+            }));
+          }
+          if (tocFirstPageId) {
+            setActivePageId(tocFirstPageId);
+          }
         }
 
         return { addedPages: addedPages.length, mergedFiles, failedFiles };
       },
-      [onNotify]
+      [onNotify, tab.title]
     );
 
     const mergeAnotherPdf = async () => {
@@ -2912,6 +3016,25 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
       [pages, onNotify]
     );
 
+    const jumpToTarget = useCallback(
+      (target: JumpToTargetSpec) => {
+        if (target.pageIndex !== undefined) {
+          const pg = pagesRef.current[target.pageIndex];
+          if (pg) {
+            setActivePageId(pg.id);
+            document
+              .getElementById(`pdf-page-${pg.id}`)
+              ?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        }
+        if (target.searchQuery) {
+          setShowSearch(true);
+          runSearch(target.searchQuery);
+        }
+      },
+      [runSearch]
+    );
+
     useImperativeHandle(
       ref,
       () => ({
@@ -2929,6 +3052,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         openCompress: () => setShowCompressModal(true),
         getSessionDraft,
         appendFiles,
+        jumpToTarget,
         autoFillProfile,
         insertTextAnnotation,
       }),
@@ -2936,6 +3060,7 @@ export const PdfEditor = forwardRef<EditorHandle, PdfEditorProps>(
         saveDocument,
         getSessionDraft,
         appendFiles,
+        jumpToTarget,
         autoFillProfile,
         insertTextAnnotation,
         pages.length,

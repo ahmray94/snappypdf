@@ -108,6 +108,7 @@ pub fn run() {
             fs_io::read_file_bytes,
             fs_io::write_file_bytes,
             fs_io::list_supported_files_in_dir,
+            fs_io::list_supported_files_recursive,
             explorer::get_startup_files,
             explorer::get_startup_action,
             explorer::get_explorer_menu_installed,

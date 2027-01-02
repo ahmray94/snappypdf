@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowDown,
   ArrowDownAZ,
@@ -15,6 +15,12 @@ import { naturalSortByName } from "../utils/dropPrefs";
 
 export type { PendingDropItem };
 
+export interface DropMergePacketOptions {
+  addBookmarks: boolean;
+  addTocPage: boolean;
+  addPageNumbers: boolean;
+}
+
 interface DropMergeModalProps {
   targetTitle: string;
   items: PendingDropItem[];
@@ -25,7 +31,7 @@ interface DropMergeModalProps {
   onChangeItems: (next: PendingDropItem[]) => void;
   onChangePosition: (pos: DropInsertPosition) => void;
   onChangeRememberAutoMerge: (val: boolean) => void;
-  onMerge: (printAfter: boolean) => void;
+  onMerge: (printAfter: boolean, packetOpts: DropMergePacketOptions) => void;
   onOpenSeparateTabs: () => void;
   onCancel: () => void;
 }
@@ -44,6 +50,16 @@ export const DropMergeModal: React.FC<DropMergeModalProps> = ({
   onOpenSeparateTabs,
   onCancel,
 }) => {
+  const [addBookmarks, setAddBookmarks] = useState(true);
+  const [addTocPage, setAddTocPage] = useState(false);
+  const [addPageNumbers, setAddPageNumbers] = useState(false);
+
+  const packetOpts: DropMergePacketOptions = {
+    addBookmarks,
+    addTocPage,
+    addPageNumbers,
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (busy) return;
@@ -54,13 +70,13 @@ export const DropMergeModal: React.FC<DropMergeModalProps> = ({
         const tag = (e.target as HTMLElement | null)?.tagName;
         if (tag !== "BUTTON" && tag !== "INPUT" && tag !== "SELECT") {
           e.preventDefault();
-          onMerge(false);
+          onMerge(false, packetOpts);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [busy, items.length, onCancel, onMerge]);
+  }, [busy, items.length, onCancel, onMerge, addBookmarks, addTocPage, addPageNumbers]);
 
   const moveItem = (idx: number, delta: number) => {
     const target = idx + delta;
@@ -244,6 +260,51 @@ export const DropMergeModal: React.FC<DropMergeModalProps> = ({
           ))}
         </div>
 
+        {/* Smart Packet Options */}
+        <div
+          style={{
+            border: "1px solid var(--border)",
+            borderRadius: 9,
+            background: "var(--bg-subtle)",
+            padding: "8px 10px",
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+            fontSize: 12,
+          }}
+        >
+          <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--text-muted)" }}>
+            Smart Packet Options
+          </div>
+          <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: busy ? "default" : "pointer", color: "var(--text-secondary)" }}>
+            <input
+              type="checkbox"
+              checked={addBookmarks}
+              disabled={busy}
+              onChange={(e) => setAddBookmarks(e.target.checked)}
+            />
+            <span>Auto-create PDF Bookmarks named after each merged file</span>
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: busy ? "default" : "pointer", color: "var(--text-secondary)" }}>
+            <input
+              type="checkbox"
+              checked={addTocPage}
+              disabled={busy}
+              onChange={(e) => setAddTocPage(e.target.checked)}
+            />
+            <span>Insert Table of Contents cover page (Page 1)</span>
+          </label>
+          <label style={{ display: "flex", alignItems: "center", gap: 7, cursor: busy ? "default" : "pointer", color: "var(--text-secondary)" }}>
+            <input
+              type="checkbox"
+              checked={addPageNumbers}
+              disabled={busy}
+              onChange={(e) => setAddPageNumbers(e.target.checked)}
+            />
+            <span>Add continuous Page Numbers (Page 1 of N)</span>
+          </label>
+        </div>
+
         {/* Tip + Auto-merge preference */}
         <label
           style={{
@@ -295,7 +356,7 @@ export const DropMergeModal: React.FC<DropMergeModalProps> = ({
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <button
               className="icon-btn"
-              onClick={() => onMerge(true)}
+              onClick={() => onMerge(true, packetOpts)}
               disabled={busy || items.length === 0}
               title="Merge all files into this PDF and open Print dialog"
             >
@@ -303,7 +364,7 @@ export const DropMergeModal: React.FC<DropMergeModalProps> = ({
             </button>
             <button
               className="icon-btn primary"
-              onClick={() => onMerge(false)}
+              onClick={() => onMerge(false, packetOpts)}
               disabled={busy || items.length === 0}
               title="Merge into open PDF (Enter) • Undoable with Ctrl+Z"
             >
